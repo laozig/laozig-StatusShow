@@ -1,4 +1,4 @@
-import { useEffect, useState, createContext, useContext, useCallback, type ReactNode } from 'react'
+import { useEffect, useRef, useState, createContext, useContext, useCallback, type ReactNode } from 'react'
 import { X, Wifi, WifiOff, AlertCircle, Info } from 'lucide-react'
 import { cn } from '../utils/cn'
 
@@ -21,14 +21,24 @@ export function useToast() {
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
-  let nextId = 0
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
+
+  // ⚡ 组件卸载时清除所有待执行的 auto-dismiss 定时器
+  useEffect(() => {
+    return () => {
+      for (const t of timersRef.current) clearTimeout(t)
+      timersRef.current.clear()
+    }
+  }, [])
 
   const addToast = useCallback((t: Omit<Toast, 'id'>) => {
     const id = Date.now() + Math.random()
     setToasts(prev => [...prev.slice(-4), { ...t, id }])
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      timersRef.current.delete(timer)
       setToasts(prev => prev.filter(x => x.id !== id))
     }, 5000)
+    timersRef.current.add(timer)
   }, [])
 
   const remove = (id: number) => {

@@ -9,8 +9,17 @@ import type { Node } from '../types'
 function useClock() {
   const [t, setT] = useState(() => new Date())
   useEffect(() => {
-    const id = setInterval(() => setT(new Date()), 1000)
-    return () => clearInterval(id)
+    let hidden = false
+    const onVisible = () => { hidden = document.visibilityState !== 'visible' }
+    document.addEventListener('visibilitychange', onVisible)
+    const id = setInterval(() => {
+      if (hidden) return
+      setT(new Date())
+    }, 1000)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [])
   return t
 }

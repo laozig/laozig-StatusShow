@@ -47,6 +47,7 @@ export function Background({ showParticles = true }: Props) {
 
     let animId: number
     let t = 0
+    let hidden = false
 
     const resize = () => {
       canvas.width = window.innerWidth
@@ -55,6 +56,13 @@ export function Background({ showParticles = true }: Props) {
     resize()
     window.addEventListener('resize', resize)
 
+    // ⚡ 标签页隐藏时暂停 RAF，释放 GPU/CPU（Firefox 后台不会自动降 RAF 频率到 0）
+    const onVisible = () => {
+      hidden = document.visibilityState !== 'visible'
+      if (!hidden && !animId) animId = requestAnimationFrame(draw)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+
     const isDark = resolveMode(mode) === 'dark'
     const hues = THEME_HUES[preset] ?? THEME_HUES.nebula
     const baseAlpha = THEME_ALPHA[preset] ?? 0.06
@@ -62,7 +70,10 @@ export function Background({ showParticles = true }: Props) {
     // 强度为 0 的主题(像素/写实/战损)完全交给 CSS 纹理,不画光晕
     if (baseAlpha <= 0) {
       ctx.clearRect(0, 0, canvas.width, canvas.height)
-      return () => window.removeEventListener('resize', resize)
+      return () => {
+        window.removeEventListener('resize', resize)
+        document.removeEventListener('visibilitychange', onVisible)
+      }
     }
 
     const blobs = [
@@ -73,6 +84,9 @@ export function Background({ showParticles = true }: Props) {
     ]
 
     const draw = () => {
+      animId = 0
+      // 标签页隐藏时跳过一帧（不排队下一帧 RAF），退出循环
+      if (hidden) return
       t++
       ctx.clearRect(0, 0, canvas.width, canvas.height)
 
@@ -97,6 +111,7 @@ export function Background({ showParticles = true }: Props) {
     return () => {
       cancelAnimationFrame(animId)
       window.removeEventListener('resize', resize)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [mode, preset, reduced])
 
