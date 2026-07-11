@@ -9,6 +9,7 @@ export interface StreamUnlockView {
   status: string
   region: string | null
   message: string | null
+  hasV6: boolean | null
   updatedAt: number | null
 }
 
@@ -19,17 +20,7 @@ export const STREAM_UNLOCK_TASKS = [
   'stream_unlock_netflix_ipv6',
 ] as const
 
-const STREAM_UNLOCK_QUERY_TASKS = [
-  'stream_unlock_youtube_ipv4',
-  'stream_unlock_netflix_ipv4_a',
-  'stream_unlock_netflix_ipv4_b',
-  'stream_unlock_youtube_ipv6',
-  'stream_unlock_netflix_ipv6_a',
-  'stream_unlock_netflix_ipv6_b',
-] as const
-
 type StreamUnlockKey = (typeof STREAM_UNLOCK_TASKS)[number]
-type StreamUnlockQueryKey = (typeof STREAM_UNLOCK_QUERY_TASKS)[number]
 
 const LABELS: Record<StreamUnlockKey, string> = {
   stream_unlock_youtube_ipv4: 'YouTube IPv4',
@@ -83,16 +74,16 @@ export function streamUnlockShortLabel(key: string) {
 }
 
 export function streamUnlockToneClass(status: string, message?: string | null) {
-  const s = `${status} ${message ?? ''}`.toLowerCase()
-  if (s.includes('partial') || s.includes('limited') || s.includes('original') || s.includes('only')) {
-    return 'border-amber-500/35 bg-amber-500/10 text-amber-300'
-  }
-  if (s.includes('success') || s.includes('ok') || s.includes('pass') || s.includes('available') || s.includes('unlock')) {
+  const s = (status || '').toLowerCase()
+  // 绿：解锁 / 有会员
+  if (s === 'yes' || s === 'success') {
     return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
   }
-  if (s.includes('fail') || s.includes('error') || s.includes('blocked') || s.includes('none') || s.includes('deny')) {
-    return 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+  // 黄：受限但能连——无会员(送中)/google.cn/Netflix 仅自制剧
+  if (s === 'noprem' || s === 'cn' || s === 'org' || s === 'partial') {
+    return 'border-amber-500/35 bg-amber-500/10 text-amber-300'
   }
+  // 灰：失败 / 连不上 / 无结果（红色不再使用）
   return 'border-border bg-muted text-muted-foreground'
 }
 
@@ -104,21 +95,20 @@ export function streamUnlockCompactText(item: StreamUnlockView) {
   return `${streamUnlockShortLabel(item.key)}${region}`
 }
 
-// v6 探测“活着”的状态：解锁 / 部分 / 命中地区页（如 cn）——这些都说明机器能用 IPv6 访问外网。
-const V6_ALIVE_STATUSES = new Set(['success', 'partial', 'blocked'])
-
-// 单栈机器没有 IPv6 出口，v6 探测必然全部失败（fail/pending）。
-// 这种情况下丢弃 v6 项，卡片只显示 v4；双栈机器（至少一个 v6 项是真实状态）保持原样。
+// 单栈机没有 IPv6 出口 → v6 探测脚本预检 has_v6=false。
+// 只有每个 v6 项都明确 hasV6===false 才丢弃 v6（卡片只显示 v4）；
+// hasV6=null（老数据/未知）时保守保留，避免把双栈机误判成单栈。
 function filterDeadIpv6(views: StreamUnlockView[]): StreamUnlockView[] {
   const v6 = views.filter(v => v.key.endsWith('_ipv6'))
   if (!v6.length) return views
-  const hasV6 = v6.some(v => V6_ALIVE_STATUSES.has(v.status))
-  return hasV6 ? views : views.filter(v => !v.key.endsWith('_ipv6'))
+  const noV6Outlet = v6.every(v => v.hasV6 === false)
+  return noV6Outlet ? views.filter(v => !v.key.endsWith('_ipv6')) : views
 }
 
 type WorkerResultItem = {
   status?: string
   region?: string | null
+  has_v6?: boolean | null
   timestamp?: number | null
   error?: string | null
 }
@@ -159,35 +149,27 @@ function normalizePayload(
 
   if (key.startsWith('stream_unlock_youtube')) {
     if (status === 'yes') {
-      status = 'success'
-      if (!message) message = 'Premium available'
+      if (!message) message = 'Premium 可用'
     } else if (status === 'noprem') {
-      status = 'partial'
-      if (!message) message = 'Premium unavailable'
+      if (!message) message = '无 Premium'
     } else if (status === 'cn') {
-      status = 'blocked'
-      if (!message) message = 'China only'
+      if (!message) message = '送中 (google.cn)'
     } else if (status === 'bad') {
-      status = 'fail'
-      if (!message) message = 'Check failed'
-    } else if (status === 'pending') {
-      if (!message) message = 'Pending'
+      if (!message) message = '失败'
+    } else {
+      status = 'pending'
+      if (!message) message = '无结果'
     }
   } else {
     if (status === 'yes') {
-      status = 'success'
-      if (!message) message = 'Available'
+      if (!message) message = '完整解锁'
     } else if (status === 'org') {
-      status = 'partial'
-      if (!message) message = 'Original only'
+      if (!message) message = '仅自制剧'
     } else if (status === 'bad') {
-      status = 'fail'
-      if (!message) message = 'Check failed'
-    } else if (status === 'no') {
-      status = 'blocked'
-      if (!message) message = 'Blocked'
-    } else if (status === 'pending') {
-      if (!message) message = 'Pending'
+      if (!message) message = '失败'
+    } else {
+      status = 'pending'
+      if (!message) message = '无结果'
     }
   }
 
@@ -197,6 +179,7 @@ function normalizePayload(
     status,
     region: region || null,
     message: message || null,
+    hasV6: typeof payload.has_v6 === 'boolean' ? payload.has_v6 : null,
     updatedAt: typeof payload.timestamp === 'number' ? payload.timestamp : null,
   }
 }
@@ -251,52 +234,6 @@ function parseTaskRow(key: StreamUnlockKey, row: TaskQueryResult): StreamUnlockV
   return normalizePayload(key, payload)
 }
 
-function parseNetflixTaskRows(
-  key: Extract<StreamUnlockKey, 'stream_unlock_netflix_ipv4' | 'stream_unlock_netflix_ipv6'>,
-  rowA: TaskQueryResult | undefined,
-  rowB: TaskQueryResult | undefined,
-): StreamUnlockView | null {
-  if (!rowA && !rowB) return null
-
-  const tsA = Number(rowA?.timestamp || 0)
-  const tsB = Number(rowB?.timestamp || 0)
-  const updatedAt = Math.max(tsA, tsB) || null
-
-  if (!rowA || !rowB) {
-    return normalizePayload(key, { status: 'pending', timestamp: updatedAt })
-  }
-
-  const payloadA = parseTaskPayload(rowA)
-  const payloadB = parseTaskPayload(rowB)
-  if (!payloadA || !payloadB) {
-    return normalizePayload(key, {
-      status: 'bad',
-      error: 'invalid execute result',
-      timestamp: updatedAt,
-    })
-  }
-
-  const errorA = toText(payloadA.error)
-  const errorB = toText(payloadB.error)
-  if (errorA || errorB) {
-    return normalizePayload(key, {
-      status: 'bad',
-      error: [errorA, errorB].filter(Boolean).join(' | '),
-      timestamp: updatedAt,
-    })
-  }
-
-  const blockedA = payloadA.blocked === true
-  const blockedB = payloadB.blocked === true
-  const region = toText(payloadB.region) || toText(payloadA.region) || null
-
-  if (blockedA && blockedB) {
-    return normalizePayload(key, { status: 'org', region, timestamp: updatedAt })
-  }
-
-  return normalizePayload(key, { status: 'yes', region, timestamp: updatedAt })
-}
-
 function mergeViews(next: Map<string, StreamUnlockView[]>, uuid: string, views: StreamUnlockView[]) {
   const current = next.get(uuid) ? [...(next.get(uuid) ?? [])] : []
 
@@ -339,7 +276,7 @@ function latestByUuid(rows: TaskQueryResult[]) {
 
 async function queryLatestByUuid(
   client: BackendPool['entries'][number]['client'],
-  cronSource: StreamUnlockQueryKey,
+  cronSource: string,
   since: number,
 ) {
   const rows = await taskQuery(
@@ -364,40 +301,34 @@ async function loadFromTaskQuery(tokens: TokenWithBase[], next: Map<string, Stre
   try {
     await Promise.all(
       pool.entries.map(async entry => {
-        const [yt4Rows, nf4aRows, nf4bRows, yt6Rows, nf6aRows, nf6bRows] = await Promise.all([
-          queryLatestByUuid(entry.client, 'stream_unlock_youtube_ipv4', since),
-          queryLatestByUuid(entry.client, 'stream_unlock_netflix_ipv4_a', since),
-          queryLatestByUuid(entry.client, 'stream_unlock_netflix_ipv4_b', since),
-          queryLatestByUuid(entry.client, 'stream_unlock_youtube_ipv6', since),
-          queryLatestByUuid(entry.client, 'stream_unlock_netflix_ipv6_a', since),
-          queryLatestByUuid(entry.client, 'stream_unlock_netflix_ipv6_b', since),
+        const [yt4Rows, nf4Rows, yt6Rows, nf6Rows] = await Promise.all([
+          queryLatestByUuid(entry.client, 'YouTube IPv4', since),
+          queryLatestByUuid(entry.client, 'Netflix IPv4', since),
+          queryLatestByUuid(entry.client, 'YouTube IPv6', since),
+          queryLatestByUuid(entry.client, 'Netflix IPv6', since),
         ])
 
         const uuids = new Set<string>([
           ...yt4Rows.keys(),
-          ...nf4aRows.keys(),
-          ...nf4bRows.keys(),
+          ...nf4Rows.keys(),
           ...yt6Rows.keys(),
-          ...nf6aRows.keys(),
-          ...nf6bRows.keys(),
+          ...nf6Rows.keys(),
         ])
 
         for (const uuid of uuids) {
           const views: StreamUnlockView[] = []
           const yt4 = yt4Rows.get(uuid)
-          const nf4a = nf4aRows.get(uuid)
-          const nf4b = nf4bRows.get(uuid)
+          const nf4 = nf4Rows.get(uuid)
           const yt6 = yt6Rows.get(uuid)
-          const nf6a = nf6aRows.get(uuid)
-          const nf6b = nf6bRows.get(uuid)
+          const nf6 = nf6Rows.get(uuid)
 
           if (yt4) {
             const view = parseTaskRow('stream_unlock_youtube_ipv4', yt4)
             if (view) views.push(view)
           }
 
-          {
-            const view = parseNetflixTaskRows('stream_unlock_netflix_ipv4', nf4a, nf4b)
+          if (nf4) {
+            const view = parseTaskRow('stream_unlock_netflix_ipv4', nf4)
             if (view) views.push(view)
           }
 
@@ -406,8 +337,8 @@ async function loadFromTaskQuery(tokens: TokenWithBase[], next: Map<string, Stre
             if (view) views.push(view)
           }
 
-          {
-            const view = parseNetflixTaskRows('stream_unlock_netflix_ipv6', nf6a, nf6b)
+          if (nf6) {
+            const view = parseTaskRow('stream_unlock_netflix_ipv6', nf6)
             if (view) views.push(view)
           }
 
