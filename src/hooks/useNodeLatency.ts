@@ -38,11 +38,14 @@ export function useNodeLatency(
     const fetchOnce = async () => {
       const now = Date.now()
       const window: [number, number] = [now - windowMs, now]
+      // 按窗口大小估算 limit: 假设每来源约 2 分钟一次采样,最多 10 个来源
+      // 30分→150, 1时→300, 6时→1800, 24时→5000(封顶)
+      const limit = Math.min(5000, Math.max(50, Math.ceil(windowMs / 60_000) * 5))
       setLoading(true)
       try {
         const res = await taskQuery(
           entry.client,
-          [{ uuid }, { timestamp_from_to: window }, { type }],
+          [{ uuid }, { timestamp_from_to: window }, { type }, { limit }],
           QUERY_TIMEOUT_MS,
         )
         if (!cancelled) setRows(clean(res))

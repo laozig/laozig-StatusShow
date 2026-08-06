@@ -40,7 +40,7 @@ const ROUTE = '/nodeget/worker-route/stream-unlock/results'
 const INTERVAL_MS = 60_000
 const QUERY_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
 const QUERY_TIMEOUT_MS = 15_000
-const QUERY_LIMIT = 200
+const QUERY_LIMIT = 500
 
 function baseFrom(backendUrl: string): string | null {
   try {

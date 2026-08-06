@@ -30,13 +30,22 @@ export function BandwidthChart({ nodes }: Props) {
     return { netIn, netOut }
   }, [nodes])
 
+  // 用 JSON 串做值比较:值没变就不追加样本,避免无意义重渲染导致数据断档
+  const currentKey = `${current.netIn}|${current.netOut}`
   useEffect(() => {
     const now = Date.now()
     setHistory(prev => {
+      const last = prev[prev.length - 1]
+      // 值没变:更新最后一条的时间戳,不追加新点(避免后台恢复后断档)
+      if (last && last.in === current.netIn && last.out === current.netOut) {
+        const updated = [...prev]
+        updated[updated.length - 1] = { ...last, t: now }
+        return updated
+      }
       const next = [...prev, { t: now, in: current.netIn, out: current.netOut }]
       return next.slice(-maxPoints)
     })
-  }, [current])
+  }, [currentKey, current.netIn, current.netOut])
 
   const maxVal = Math.max(...history.map(h => Math.max(h.in, h.out)), 1)
 

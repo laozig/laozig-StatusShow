@@ -236,7 +236,9 @@ export function useNodes(config: SiteConfig | null) {
         for (const row of updates) {
           const arr = next.get(row.uuid) || []
           const sample = sampleFrom(row)
-          const dedup = arr.length && arr[arr.length - 1].t === sample.t ? arr : arr.concat(sample)
+          // 去重:同一 timestamp 不重复追加;时间戳回退(后端时钟漂移)也跳过
+          const last = arr[arr.length - 1]
+          const dedup = last && last.t >= sample.t ? arr : arr.concat(sample)
           next.set(row.uuid, dedup.slice(-HISTORY_LIMIT))
         }
         return next
