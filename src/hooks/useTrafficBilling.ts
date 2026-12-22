@@ -43,14 +43,17 @@ export function fmtGb(gb: number): string {
 // 卡片/表格展示文本:有配额 → 用量/配额·占比;不限额 → 用量·方向
 export function billingText(b: BillingView): string {
   const used = fmtGb(b.used_gb || 0)
-  if (b.quota_gb) return `${used} / ${fmtGb(b.quota_gb)} · ${b.percent ?? 0}%`
+  if (b.quota_gb != null && b.quota_gb > 0) {
+    const pct = b.percent != null && Number.isFinite(b.percent) ? b.percent : 0
+    return `${used} / ${fmtGb(b.quota_gb)} · ${pct}%`
+  }
   return `${used} · ${MODE_LABEL[b.mode] || b.mode}`
 }
 
 // 告警着色:≥95%/已触发0.95 → 红;≥80%/已触发0.8 → 黄
 export function billingClass(b: BillingView): string {
   const a = b.alerts_triggered || {}
-  const over = (b.percent != null && b.percent >= 100) || a['0.95'] === true
+  const over = (b.percent != null && b.percent >= 95) || a['0.95'] === true
   if (over) return 'text-rose-500'
   const warn = (b.percent != null && b.percent >= 80) || a['0.8'] === true
   return warn ? 'text-amber-500' : ''
@@ -68,32 +71,62 @@ export function useTrafficBilling(config: SiteConfig | null): Map<string, Billin
       if (b) set.add(b)
     }
     basesRef.current = [...set]
-    if (!basesRef.current.length) return
+    if (!basesRef.current.length) {
+      setMap(new Map())
+      return
+    }
 
     let stopped = false
+    let loading = false
+    let lastLoadAt = 0
+    const perBase = new Map<string, BillingView[]>()
+
     const load = async () => {
-      const next = new Map<string, BillingView>()
-      await Promise.all(
-        basesRef.current.map(async base => {
-          try {
-            const r = await fetch(base + ROUTE, { cache: 'no-store' })
-            const d = await r.json()
-            if (d && d.ok && Array.isArray(d.nodes)) {
-              for (const n of d.nodes as BillingView[]) next.set(n.uuid, n)
+      if (stopped || loading || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
+      loading = true
+      lastLoadAt = Date.now()
+      let updated = false
+      try {
+        await Promise.all(
+          basesRef.current.map(async base => {
+            try {
+              const r = await fetch(base + ROUTE, { cache: 'no-store' })
+              if (!r.ok) return
+              const d = await r.json()
+              if (d && d.ok && Array.isArray(d.nodes)) {
+                perBase.set(base, d.nodes as BillingView[])
+                updated = true
+              }
+            } catch {
+              /* 后端/worker 不可用时静默,保留该后端上次数据 */
             }
-          } catch {
-            /* 后端/worker 不可用时静默,保留上次数据 */
+          }),
+        )
+        if (!stopped && updated) {
+          const next = new Map<string, BillingView>()
+          for (const nodes of perBase.values()) {
+            for (const n of nodes) next.set(n.uuid, n)
           }
-        }),
-      )
-      if (!stopped && next.size) setMap(next)
+          setMap(next)
+        }
+      } finally {
+        loading = false
+      }
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastLoadAt >= 5000) {
+        load()
+      }
     }
 
     load()
     const timer = setInterval(load, INTERVAL_MS)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [config])
 

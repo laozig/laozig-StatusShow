@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import { useEffect, type ComponentType } from 'react'
 import { Palette, Sun, Moon, Monitor, RotateCcw, Check, X, Sparkles, CreditCard, Megaphone } from 'lucide-react'
 import {
   useAppearance, setMode, setAccent, setCard, setPreset, setTicker, resetAppearance,
@@ -19,6 +19,24 @@ const MODES: { code: ThemeMode; name: string; icon: ComponentType<{ className?: 
 
 export function ThemePanel({ open, onClose }: Props) {
   const a = useAppearance()
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prev
+    }
+  }, [open, onClose])
+
   if (!open) return null
 
   return (
@@ -31,7 +49,7 @@ export function ThemePanel({ open, onClose }: Props) {
       />
 
       {/* 右侧抽屉 */}
-      <div className="absolute right-0 top-0 h-full w-[min(360px,92vw)] card-glass border-l border-border/60 shadow-2xl flex flex-col animate-in slide-in-from-right duration-300">
+      <div className="absolute right-0 top-0 h-full w-[min(360px,92vw)] bg-popover/95 backdrop-blur-xl text-popover-foreground border-l border-border/60 shadow-2xl flex flex-col animate-in slide-in-from-right duration-300">
         <div className="flex items-center gap-2 px-5 py-4 border-b border-border/50 shrink-0">
           <div className="p-1.5 rounded-lg bg-primary/10 text-primary">
             <Palette className="h-4 w-4" />

@@ -73,8 +73,7 @@
     scrollbar-color: hsl(var(--muted-foreground) / 0.35) transparent;
   }
   html {
-    height: 100%;
-    overflow-y: auto;
+    min-height: 100%;
     overscroll-behavior: none;
     -webkit-overflow-scrolling: touch;
   }
@@ -188,98 +187,96 @@
 .glow-purple { box-shadow: 0 0 40px -10px var(--glow-purple); }
 .glow-pink { box-shadow: 0 0 40px -10px var(--glow-pink); }
 
-/* Accent color variants via data attribute */
-[data-accent="purple"] {
-  --primary: 263 85% 58%;
-  --ring: 263 85% 58%;
-  --accent: 263 85% 58%;
+/* Glow ring on hover */
+.glow-ring {
+  position: relative;
 }
-[data-accent="pink"] {
-  --primary: 330 81% 60%;
-  --ring: 330 81% 60%;
-  --accent: 330 81% 60%;
+.glow-ring::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  background: linear-gradient(135deg,
+    hsl(var(--primary) / 0.3),
+    hsl(263 85% 58% / 0.3),
+    hsl(var(--primary) / 0.3)
+  );
+  z-index: -1;
+  filter: blur(8px);
 }
-[data-accent="green"] {
-  --primary: 160 84% 39%;
-  --ring: 160 84% 39%;
-  --accent: 160 84% 39%;
-}
-[data-accent="amber"] {
-  --primary: 38 92% 50%;
-  --ring: 38 92% 50%;
-  --accent: 38 92% 50%;
-}
-[data-accent="blue"] {
-  --primary: 217 91% 60%;
-  --ring: 217 91% 60%;
-  --accent: 217 91% 60%;
-}
-[data-accent="cyan"] {
-  --primary: 189 94% 43%;
-  --ring: 189 94% 43%;
-  --accent: 189 94% 43%;
-}
-[data-accent="rose"] {
-  --primary: 350 89% 60%;
-  --ring: 350 89% 60%;
-  --accent: 350 89% 60%;
-}
-[data-accent="emerald"] {
-  --primary: 160 84% 39%;
-  --ring: 160 84% 39%;
-  --accent: 160 84% 39%;
-}
-[data-accent="sky"] {
-  --primary: 199 89% 48%;
-  --ring: 199 89% 48%;
-  --accent: 199 89% 48%;
-}
-[data-accent="lime"] {
-  --primary: 84 81% 44%;
-  --ring: 84 81% 44%;
-  --accent: 84 81% 44%;
-}
-[data-accent="orange"] {
-  --primary: 25 95% 53%;
-  --ring: 25 95% 53%;
-  --accent: 25 95% 53%;
-}
-[data-accent="indigo"] {
-  --primary: 239 84% 67%;
-  --ring: 239 84% 67%;
-  --accent: 239 84% 67%;
-}
-[data-accent="violet"] {
-  --primary: 258 90% 66%;
-  --ring: 258 90% 66%;
-  --accent: 258 90% 66%;
-}
-[data-accent="fuchsia"] {
-  --primary: 292 84% 61%;
-  --ring: 292 84% 61%;
-  --accent: 292 84% 61%;
-}
-[data-accent="red"] {
-  --primary: 0 84% 60%;
-  --ring: 0 84% 60%;
-  --accent: 0 84% 60%;
-}
-[data-accent="teal"] {
-  --primary: 173 80% 40%;
-  --ring: 173 80% 40%;
-  --accent: 173 80% 40%;
-}
-[data-accent="slate"] {
-  --primary: 215 16% 47%;
-  --ring: 215 16% 47%;
-  --accent: 215 16% 47%;
+.glow-ring:hover::after {
+  opacity: 1;
 }
 
-/* 浅色强调色用深色前景文字以保证对比度 */
-[data-accent="amber"],
-[data-accent="lime"],
-[data-accent="orange"] {
-  --primary-foreground: 30 25% 8%;
+/* Card inner shine */
+.card-shine {
+  position: relative;
+  overflow: hidden;
+}
+.card-shine::before {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  width: 200%;
+  height: 200%;
+  background: linear-gradient(
+    45deg,
+    transparent 40%,
+    hsl(var(--primary) / 0.03) 50%,
+    transparent 60%
+  );
+  transform: rotate(0deg);
+  transition: transform 0.6s ease;
+  pointer-events: none;
+  z-index: 1;
+}
+.card-shine:hover::before {
+  transform: rotate(180deg);
+}
+
+/* ===== HUD 科幻卡片装饰(角标 + 顶部能量线 + 悬停辉光,颜色跟随强调色 --primary) ===== */
+.card-hud { position: relative; }
+
+/* 顶部能量线 */
+.card-hud::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 14px; right: 14px;
+  width: auto; height: 1.5px;
+  transform: none;
+  background: linear-gradient(90deg, transparent, hsl(var(--primary) / 0.65), transparent);
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: 3;
+  transition: opacity 0.3s ease;
+}
+.card-hud:hover::before {
+  transform: none;
+}
+
+/* 四角 corner brackets */
+.hud-corner {
+  position: absolute;
+  width: 10px; height: 10px;
+  border: 0 solid hsl(var(--primary));
+  opacity: 0.4;
+  pointer-events: none;
+  z-index: 3;
+  transition: opacity 0.3s ease, width 0.3s ease, height 0.3s ease;
+}
+.hud-tl { top: 6px; left: 6px; border-top-width: 1.5px; border-left-width: 1.5px; }
+.hud-tr { top: 6px; right: 6px; border-top-width: 1.5px; border-right-width: 1.5px; }
+.hud-bl { bottom: 6px; left: 6px; border-bottom-width: 1.5px; border-left-width: 1.5px; }
+.hud-br { bottom: 6px; right: 6px; border-bottom-width: 1.5px; border-right-width: 1.5px; }
+
+/* 悬停:角标展开、能量线增亮、整卡辉光 */
+.group:hover .hud-corner { opacity: 0.9; width: 15px; height: 15px; }
+.group:hover .card-hud::before { opacity: 1; }
+.group:hover .card-hud {
+  box-shadow: 0 0 0 1px hsl(var(--primary) / 0.3), 0 10px 34px -10px hsl(var(--primary) / 0.4);
 }
 
 /* ============ 预设主题(整体气质)============ */
@@ -471,9 +468,6 @@
   --radius: 0.375rem;
   --font-sans: 'ZCOOL XiaoWei', 'Noto Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, serif;
   --font-mono: 'Noto Serif SC', 'Songti SC', Georgia, serif;
-  --primary: 170 32% 40%;
-  --ring: 170 32% 40%;
-  --accent: 170 32% 40%;
   --background: 165 16% 88%;
   --card: 160 30% 97%;
   --secondary: 165 14% 82%;
@@ -486,9 +480,6 @@
   --bg-blob-4: rgba(60, 100, 90, 0.05);
 }
 .dark[data-theme="antique"] {
-  --primary: 165 44% 54%;
-  --ring: 165 44% 54%;
-  --accent: 165 44% 54%;
   --background: 190 26% 7%;
   --card: 190 20% 11%;
   --secondary: 190 14% 16%;
@@ -503,18 +494,12 @@
   --radius: 0.25rem;
   --font-sans: 'Cinzel', 'MedievalSharp', 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
   --font-mono: 'Cinzel', 'Noto Serif SC', serif;
-  --primary: 41 44% 58%;
-  --ring: 41 44% 58%;
-  --accent: 41 44% 58%;
   --bg-blob-1: rgba(201, 176, 121, 0.12);
   --bg-blob-2: rgba(90, 122, 144, 0.12);
   --bg-blob-3: rgba(150, 165, 180, 0.06);
   --bg-blob-4: rgba(40, 55, 70, 0.06);
 }
 .dark[data-theme="medieval"] {
-  --primary: 41 46% 60%;
-  --ring: 41 46% 60%;
-  --accent: 41 46% 60%;
   --background: 216 22% 8%;
   --card: 213 19% 12%;
   --secondary: 213 14% 17%;
@@ -815,6 +800,101 @@
   --secondary: 220 12% 84%; --muted: 220 11% 85%; --border: 220 13% 78%; --input: 220 13% 78%;
 }
 
+/* Accent color variants via data attribute (放在预设主题调色板之后,保证在所有 9 套预设下都可自由换强调色) */
+[data-accent="purple"] {
+  --primary: 263 85% 58%;
+  --ring: 263 85% 58%;
+  --accent: 263 85% 58%;
+}
+[data-accent="pink"] {
+  --primary: 330 81% 60%;
+  --ring: 330 81% 60%;
+  --accent: 330 81% 60%;
+}
+[data-accent="green"] {
+  --primary: 160 84% 39%;
+  --ring: 160 84% 39%;
+  --accent: 160 84% 39%;
+}
+[data-accent="amber"] {
+  --primary: 38 92% 50%;
+  --ring: 38 92% 50%;
+  --accent: 38 92% 50%;
+}
+[data-accent="blue"] {
+  --primary: 217 91% 60%;
+  --ring: 217 91% 60%;
+  --accent: 217 91% 60%;
+}
+[data-accent="cyan"] {
+  --primary: 189 94% 43%;
+  --ring: 189 94% 43%;
+  --accent: 189 94% 43%;
+}
+[data-accent="rose"] {
+  --primary: 350 89% 60%;
+  --ring: 350 89% 60%;
+  --accent: 350 89% 60%;
+}
+[data-accent="emerald"] {
+  --primary: 160 84% 39%;
+  --ring: 160 84% 39%;
+  --accent: 160 84% 39%;
+}
+[data-accent="sky"] {
+  --primary: 199 89% 48%;
+  --ring: 199 89% 48%;
+  --accent: 199 89% 48%;
+}
+[data-accent="lime"] {
+  --primary: 84 81% 44%;
+  --ring: 84 81% 44%;
+  --accent: 84 81% 44%;
+}
+[data-accent="orange"] {
+  --primary: 25 95% 53%;
+  --ring: 25 95% 53%;
+  --accent: 25 95% 53%;
+}
+[data-accent="indigo"] {
+  --primary: 239 84% 67%;
+  --ring: 239 84% 67%;
+  --accent: 239 84% 67%;
+}
+[data-accent="violet"] {
+  --primary: 258 90% 66%;
+  --ring: 258 90% 66%;
+  --accent: 258 90% 66%;
+}
+[data-accent="fuchsia"] {
+  --primary: 292 84% 61%;
+  --ring: 292 84% 61%;
+  --accent: 292 84% 61%;
+}
+[data-accent="red"] {
+  --primary: 0 84% 60%;
+  --ring: 0 84% 60%;
+  --accent: 0 84% 60%;
+}
+[data-accent="teal"] {
+  --primary: 173 80% 40%;
+  --ring: 173 80% 40%;
+  --accent: 173 80% 40%;
+}
+[data-accent="slate"] {
+  --primary: 215 16% 47%;
+  --ring: 215 16% 47%;
+  --accent: 215 16% 47%;
+}
+
+/* 浅色强调色用深色前景文字以保证按钮与菜单项对比度 */
+[data-accent="amber"],
+[data-accent="lime"],
+[data-accent="orange"] {
+  --primary-foreground: 30 25% 8%;
+  --accent-foreground: 30 25% 8%;
+}
+
 /* 亮色模式下统一给卡片清晰描边 + 阴影,避免浅底浅卡"隐形" */
 .light .card-glass,
 .light .card-classic,
@@ -994,6 +1074,9 @@
   z-index: 4;
   opacity: 0.95;
 }
+[data-theme="medieval"] .card-hud.card-shine:hover::before {
+  transform: translateX(-50%);
+}
 /* 品牌标题前的皇冠纹章 */
 [data-theme="medieval"] .brand-title::before {
   content: '';
@@ -1019,8 +1102,7 @@
 }
 
 /* ========== 战损:撕裂破边 + 歪斜 + 锈渍褪色 + 顶部警示带 ========== */
-/* 强制锈血红强调,关闭不搭的 HUD 科幻角标 */
-html[data-theme="wartorn"] { --primary: 18 54% 47%; --accent: 18 54% 47%; --ring: 18 54% 47%; }
+/* 关闭不搭的 HUD 科幻角标(强调色跟随 data-accent,可在主题面板自由切换) */
 [data-theme="wartorn"] .card-hud::before,
 [data-theme="wartorn"] .hud-corner { display: none !important; }
 [data-theme="wartorn"] .card-glass,
@@ -1247,6 +1329,7 @@ html[data-theme="wartorn"] { --primary: 18 54% 47%; --accent: 18 54% 47%; --ring
   border-top: 2px solid hsl(var(--primary));
   border-right: 2px solid hsl(var(--primary));
   opacity: 0.65;
+  z-index: 4;
   transition: opacity 0.2s ease;
 }
 [data-theme="tech"] .glow-ring::after {
@@ -1260,9 +1343,10 @@ html[data-theme="wartorn"] { --primary: 18 54% 47%; --accent: 18 54% 47%; --ring
   border-bottom: 2px solid hsl(var(--primary));
   border-left: 2px solid hsl(var(--primary));
   opacity: 0.65;
+  z-index: 4;
   transition: opacity 0.2s ease;
 }
-[data-theme="tech"] .card-shine:hover::before,
+[data-theme="tech"] .card-shine:hover::before { opacity: 1; transform: none; }
 [data-theme="tech"] .glow-ring:hover::after { opacity: 1; }
 
 /* ===== 未来:全息扫描光带(持续上下扫过卡片)===== */
@@ -1271,11 +1355,13 @@ html[data-theme="wartorn"] { --primary: 18 54% 47%; --accent: 18 54% 47%; --ring
   position: absolute;
   left: 0; right: 0;
   top: -45%;
+  width: auto;
   height: 45%;
   transform: none;
   background: linear-gradient(180deg, transparent, hsl(var(--primary) / 0.14), transparent);
   animation: holo-scan 3.6s linear infinite;
 }
+[data-theme="future"] .card-shine:hover::before { transform: none; }
 @keyframes holo-scan { 0% { top: -45%; } 100% { top: 100%; } }
 
 /* ===== 中世纪:四角花饰(fleuron)+ 悬停加亮 ===== */
@@ -1289,6 +1375,7 @@ html[data-theme="wartorn"] { --primary: 18 54% 47%; --accent: 18 54% 47%; --ring
   color: hsl(var(--primary) / 0.55);
   font-size: 13px;
   line-height: 1;
+  z-index: 4;
   transition: color 0.2s ease;
 }
 [data-theme="medieval"] .glow-ring::after {
@@ -1306,8 +1393,9 @@ html[data-theme="wartorn"] { --primary: 18 54% 47%; --accent: 18 54% 47%; --ring
   transform: none;
   color: transparent;
   opacity: 0.9;
+  z-index: 4;
 }
-[data-theme="medieval"] .card-shine:hover::before { color: hsl(var(--primary)); }
+[data-theme="medieval"] .card-shine:hover::before { color: hsl(var(--primary)); transform: none; }
 
 /* 中世纪:站点标题用哥特黑体(烫金渐变) */
 [data-theme="medieval"] .brand-title {
@@ -1345,6 +1433,7 @@ html[data-theme="wartorn"] { --primary: 18 54% 47%; --accent: 18 54% 47%; --ring
   font-family: 'Songti SC', 'STSong', 'SimSun', serif;
   font-size: 12px;
   line-height: 1;
+  opacity: 1;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.3);
   z-index: 4;
 }
@@ -1387,13 +1476,13 @@ html[data-theme="wartorn"] { --primary: 18 54% 47%; --accent: 18 54% 47%; --ring
 [data-theme="antique"] [data-view="map"] .antique-rubbing {
   display: none !important;
 }
-/* 真迹原图层:存为 public/shangyangtie.png 即自动显示(居中,墨色融入背景)*/
+/* 真迹原图层:自定义 CSS 设置 --antique-tie-image: url("/shangyangtie.png") 即可显示,默认不发无用请求 */
 [data-theme="antique"] .antique-tie {
   position: absolute;
   top: 9vh; bottom: 9vh; left: 50%;
   transform: translateX(-50%);
   width: min(74vw, 1180px);
-  background: center / contain no-repeat url("/shangyangtie.png");
+  background: center / contain no-repeat var(--antique-tie-image, none);
   opacity: 0.92;
   mix-blend-mode: multiply;
   pointer-events: none;
@@ -1593,29 +1682,6 @@ kbd {
   transform: perspective(800px) rotateY(-2deg) rotateX(1deg) translateY(-4px);
 }
 
-/* Glow ring on hover */
-.glow-ring {
-  position: relative;
-}
-.glow-ring::after {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  opacity: 0;
-  transition: opacity 0.3s ease;
-  background: linear-gradient(135deg,
-    hsl(var(--primary) / 0.3),
-    hsl(263 85% 58% / 0.3),
-    hsl(var(--primary) / 0.3)
-  );
-  z-index: -1;
-  filter: blur(8px);
-}
-.glow-ring:hover::after {
-  opacity: 1;
-}
-
 /* Animated counter */
 @keyframes counter-spin {
   from { transform: rotate(0deg); }
@@ -1636,74 +1702,9 @@ kbd {
   box-shadow: 0 2px 8px -2px hsl(var(--primary) / 0.3);
 }
 
-/* Card inner shine */
-.card-shine {
-  position: relative;
-  overflow: hidden;
-}
-.card-shine::before {
-  content: '';
-  position: absolute;
-  top: -50%;
-  left: -50%;
-  width: 200%;
-  height: 200%;
-  background: linear-gradient(
-    45deg,
-    transparent 40%,
-    hsl(var(--primary) / 0.03) 50%,
-    transparent 60%
-  );
-  transform: rotate(0deg);
-  transition: transform 0.6s ease;
-  pointer-events: none;
-  z-index: 1;
-}
-.card-shine:hover::before {
-  transform: rotate(180deg);
-}
-
 /* Scrollbar gutter */
 .scrollbar-gutter {
   scrollbar-gutter: stable;
-}
-
-/* ===== HUD 科幻卡片装饰(角标 + 顶部能量线 + 悬停辉光,颜色跟随强调色 --primary) ===== */
-.card-hud { position: relative; }
-
-/* 顶部能量线 */
-.card-hud::before {
-  content: '';
-  position: absolute;
-  top: 0; left: 14px; right: 14px;
-  height: 1.5px;
-  background: linear-gradient(90deg, transparent, hsl(var(--primary) / 0.65), transparent);
-  opacity: 0.55;
-  pointer-events: none;
-  z-index: 3;
-  transition: opacity 0.3s ease;
-}
-
-/* 四角 corner brackets */
-.hud-corner {
-  position: absolute;
-  width: 10px; height: 10px;
-  border: 0 solid hsl(var(--primary));
-  opacity: 0.4;
-  pointer-events: none;
-  z-index: 3;
-  transition: opacity 0.3s ease, width 0.3s ease, height 0.3s ease;
-}
-.hud-tl { top: 6px; left: 6px; border-top-width: 1.5px; border-left-width: 1.5px; }
-.hud-tr { top: 6px; right: 6px; border-top-width: 1.5px; border-right-width: 1.5px; }
-.hud-bl { bottom: 6px; left: 6px; border-bottom-width: 1.5px; border-left-width: 1.5px; }
-.hud-br { bottom: 6px; right: 6px; border-bottom-width: 1.5px; border-right-width: 1.5px; }
-
-/* 悬停:角标展开、能量线增亮、整卡辉光 */
-.group:hover .hud-corner { opacity: 0.9; width: 15px; height: 15px; }
-.group:hover .card-hud::before { opacity: 1; }
-.group:hover .card-hud {
-  box-shadow: 0 0 0 1px hsl(var(--primary) / 0.3), 0 10px 34px -10px hsl(var(--primary) / 0.4);
 }
 
 /* 系统「减弱动态效果」:停掉入场/跑马灯/脉冲等 CSS 动画与过渡 */

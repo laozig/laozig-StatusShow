@@ -45,36 +45,25 @@ export function Background({ showParticles = true }: Props) {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
-    let animId: number
-    let t = 0
-    let hidden = false
+    const isDark = resolveMode(mode) === 'dark'
+    const hues = THEME_HUES[preset] ?? THEME_HUES.nebula
+    const baseAlpha = THEME_ALPHA[preset] ?? 0.06
 
     const resize = () => {
       canvas.width = window.innerWidth
       canvas.height = window.innerHeight
     }
     resize()
-    window.addEventListener('resize', resize)
 
-    // ⚡ 标签页隐藏时暂停 RAF，释放 GPU/CPU（Firefox 后台不会自动降 RAF 频率到 0）
-    const onVisible = () => {
-      hidden = document.visibilityState !== 'visible'
-      if (!hidden && !animId) animId = requestAnimationFrame(draw)
-    }
-    document.addEventListener('visibilitychange', onVisible)
-
-    const isDark = resolveMode(mode) === 'dark'
-    const hues = THEME_HUES[preset] ?? THEME_HUES.nebula
-    const baseAlpha = THEME_ALPHA[preset] ?? 0.06
-
-    // 强度为 0 的主题(像素/写实/战损)完全交给 CSS 纹理,不画光晕
+    // 强度为 0 的主题(像素/写实/战损)完全交给 CSS 纹理,不画光晕也不挂监听
     if (baseAlpha <= 0) {
       ctx.clearRect(0, 0, canvas.width, canvas.height)
-      return () => {
-        window.removeEventListener('resize', resize)
-        document.removeEventListener('visibilitychange', onVisible)
-      }
+      return
     }
+
+    let animId = 0
+    let t = 0
+    let hidden = document.visibilityState !== 'visible'
 
     const blobs = [
       { x: 0.2, y: 0.3, r: 320, hue: hues[0], speed: 0.0003 },
@@ -106,6 +95,14 @@ export function Background({ showParticles = true }: Props) {
       if (!reduced) animId = requestAnimationFrame(draw)
     }
 
+    // ⚡ 标签页隐藏时暂停 RAF，释放 GPU/CPU（Firefox 后台不会自动降 RAF 频率到 0）
+    const onVisible = () => {
+      hidden = document.visibilityState !== 'visible'
+      if (!hidden && !animId && !reduced) animId = requestAnimationFrame(draw)
+    }
+
+    window.addEventListener('resize', resize)
+    document.addEventListener('visibilitychange', onVisible)
     draw()
 
     return () => {

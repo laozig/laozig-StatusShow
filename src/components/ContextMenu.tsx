@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentType } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import {
   Eye, Copy, Hash, GitCompareArrows, RefreshCw, LayoutGrid, Table as TableIcon,
   Globe, Coins, Palette, ArrowUp, Maximize, Pin, PinOff,
@@ -38,15 +38,18 @@ function isFullscreen() {
 }
 
 function toggleFullscreen() {
-  if (isFullscreen()) document.exitFullscreen?.()
-  else document.documentElement.requestFullscreen?.()
+  if (isFullscreen()) document.exitFullscreen?.().catch(() => {})
+  else document.documentElement.requestFullscreen?.().catch(() => {})
 }
 
 export function ContextMenu({
   nodes, onOpenNode, onToggleCompare, onTogglePin, onTheme, onBilling, onSetView, onRefresh,
 }: Props) {
   const [state, setState] = useState<MenuState | null>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  const openRef = useRef(false)
+  openRef.current = Boolean(state)
   const toast = useToast()
 
   useEffect(() => {
@@ -56,25 +59,44 @@ export function ContextMenu({
       if (target?.closest('input, textarea, [contenteditable="true"]')) return
       e.preventDefault()
       const el = target?.closest('[data-node-uuid]') as HTMLElement | null
+      setPos(null)
       setState({ x: e.clientX, y: e.clientY, uuid: el?.getAttribute('data-node-uuid') ?? null })
     }
     const close = () => setState(null)
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setState(null) }
+    const onScroll = (e: Event) => {
+      if (e.target instanceof globalThis.Node && ref.current?.contains(e.target)) return
+      setState(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && openRef.current) {
+        e.preventDefault()
+        e.stopPropagation()
+        setState(null)
+      }
+    }
     document.addEventListener('contextmenu', onCtx)
     document.addEventListener('click', close)
-    document.addEventListener('scroll', close, true)
+    document.addEventListener('scroll', onScroll, true)
     window.addEventListener('blur', close)
     window.addEventListener('resize', close)
-    document.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('contextmenu', onCtx)
       document.removeEventListener('click', close)
-      document.removeEventListener('scroll', close, true)
+      document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('blur', close)
       window.removeEventListener('resize', close)
-      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey, true)
     }
   }, [])
+
+  useLayoutEffect(() => {
+    if (!state || !ref.current) return
+    const rect = ref.current.getBoundingClientRect()
+    const left = Math.max(8, Math.min(state.x, window.innerWidth - rect.width - 8))
+    const top = Math.max(8, Math.min(state.y, window.innerHeight - rect.height - 8))
+    setPos({ left, top })
+  }, [state])
 
   if (!state) return null
 
@@ -111,16 +133,18 @@ export function ContextMenu({
   entries.push({ kind: 'item', label: '回到顶部', icon: ArrowUp, onClick: () => { window.scrollTo({ top: 0, behavior: 'smooth' }); dismiss() } })
   entries.push({ kind: 'item', label: isFullscreen() ? '退出全屏' : '全屏显示', icon: Maximize, onClick: () => { toggleFullscreen(); dismiss() } })
 
-  // 视口内夹取定位
+  // 视口内夹取定位(首帧估算,layoutEffect 按真实宽高修正)
   const MENU_W = 200
   const estH = entries.reduce((h, e) => h + (e.kind === 'divider' ? 9 : e.kind === 'label' ? 28 : 32), 8)
-  const left = Math.min(state.x, window.innerWidth - MENU_W - 8)
-  const top = Math.min(state.y, Math.max(8, window.innerHeight - estH - 8))
+  const fallbackLeft = Math.max(8, Math.min(state.x, window.innerWidth - MENU_W - 8))
+  const fallbackTop = Math.max(8, Math.min(state.y, window.innerHeight - estH - 8))
+  const left = pos?.left ?? fallbackLeft
+  const top = pos?.top ?? fallbackTop
 
   return (
     <div
       ref={ref}
-      className="fixed z-[80] min-w-[190px] rounded-xl border border-border/60 bg-popover/95 backdrop-blur-xl shadow-2xl py-1.5 animate-in fade-in zoom-in-95 duration-100 origin-top-left"
+      className="fixed z-[80] min-w-[190px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-border/60 bg-popover/95 backdrop-blur-xl shadow-2xl py-1.5 animate-in fade-in zoom-in-95 duration-100 origin-top-left"
       style={{ left, top }}
       onClick={e => e.stopPropagation()}
       onContextMenu={e => { e.preventDefault(); e.stopPropagation() }}

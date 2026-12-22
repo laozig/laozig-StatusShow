@@ -5,6 +5,7 @@ import type { Node } from '../types'
 
 interface Props {
   nodes: Map<string, Node>
+  loading?: boolean
 }
 
 let askedPermission = false
@@ -23,57 +24,61 @@ function nativeNotify(title: string, body: string) {
   }
 }
 
-export function NodeStatusWatcher({ nodes }: Props) {
+export function NodeStatusWatcher({ nodes, loading = false }: Props) {
   const prevRef = useRef<Map<string, boolean>>(new Map())
   const { addToast } = useToast()
   const initialRef = useRef(true)
 
   useEffect(() => {
-    if (nodes.size === 0) return
+    const visible: Node[] = []
+    for (const node of nodes.values()) {
+      if (!node.meta?.hidden) visible.push(node)
+    }
 
-    // Skip first render
-    if (initialRef.current) {
-      initialRef.current = false
-      const map = new Map<string, boolean>()
-      for (const [uuid, node] of nodes) {
-        map.set(uuid, node.online)
+    if (visible.length === 0) {
+      if (nodes.size === 0) {
+        initialRef.current = true
+        prevRef.current = new Map()
       }
+      return
+    }
+
+    // 首次启动未完成加载前只静默建立基线，避免初始批到达时触发通知风暴
+    if (loading || initialRef.current) {
+      const map = new Map<string, boolean>()
+      for (const node of visible) map.set(node.uuid, node.online)
       prevRef.current = map
+      if (!loading) initialRef.current = false
       return
     }
 
     const prev = prevRef.current
-    let changes = 0
-    let onlines = 0
-    let offlines = 0
+    const onlineNodes: Node[] = []
+    const offlineNodes: Node[] = []
 
-    for (const [uuid, node] of nodes) {
-      const wasOnline = prev.get(uuid)
-      const isOnline = node.online
-
-      if (wasOnline !== isOnline) {
-        changes++
-        if (isOnline) onlines++
-        else offlines++
+    for (const node of visible) {
+      const wasOnline = prev.get(node.uuid)
+      if (wasOnline === undefined) continue
+      if (wasOnline !== node.online) {
+        if (node.online) onlineNodes.push(node)
+        else offlineNodes.push(node)
       }
     }
 
-    // Update prev
     const next = new Map<string, boolean>()
-    for (const [uuid, node] of nodes) {
-      next.set(uuid, node.online)
-    }
+    for (const node of visible) next.set(node.uuid, node.online)
     prevRef.current = next
 
-    if (changes > 0) {
-      const offlineNodes = [...nodes.values()].filter(n => !n.online && prev.get(n.uuid))
-      const onlineNodes = [...nodes.values()].filter(n => n.online && prev.get(n.uuid) === false)
+    const onlines = onlineNodes.length
+    const offlines = offlineNodes.length
+    const changes = onlines + offlines
 
+    if (changes > 0) {
       if (changes === 1) {
         if (onlines === 1) {
-          addToast({ type: 'success', title: '节点上线', message: onlineNodes[0] ? displayName(onlineNodes[0]) : '' })
+          addToast({ type: 'success', title: '节点上线', message: displayName(onlineNodes[0]) })
         } else {
-          const name = offlineNodes[0] ? displayName(offlineNodes[0]) : ''
+          const name = displayName(offlineNodes[0])
           addToast({ type: 'error', title: '节点离线', message: name })
           nativeNotify('🔴 节点离线', name)
         }
@@ -88,7 +93,7 @@ export function NodeStatusWatcher({ nodes }: Props) {
         }
       }
     }
-  }, [nodes, addToast])
+  }, [nodes, loading, addToast])
 
   return null
 }

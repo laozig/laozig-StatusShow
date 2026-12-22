@@ -71,9 +71,14 @@ const ALIASES: Record<string, string> = {
   r$: 'BRL', brl: 'BRL', '雷亚尔': 'BRL',
 }
 
+// 多字符别名按长度降序预排序,避免 "$"/"元"/"¥" 先吞掉 "HK$"/"NT$"/"日元"/"美元"/"韩元" 等
+const MULTI_ALIASES = Object.entries(ALIASES)
+  .filter(([k]) => k.length > 1)
+  .sort((a, b) => b[0].length - a[0].length)
+
 /**
  * 把任意自由格式的单位字符串规范化成币种代码。
- * 解析优先级:精确代码 -> 整串别名 -> 内嵌符号/别名 -> 兜底 USD。
+ * 解析优先级:精确代码 -> 整串别名 -> 内嵌多字符别名/代码 -> 单字符符号 -> 兜底 USD。
  */
 export function normalizeCurrency(unit: string | undefined | null): string {
   if (unit == null) return 'USD'
@@ -89,13 +94,12 @@ export function normalizeCurrency(unit: string | undefined | null): string {
   if (ALIASES[lower]) return ALIASES[lower]
   if (ALIASES[raw]) return ALIASES[raw]
 
-  // 3) 内嵌符号/别名(如 "$5"、"5元"、"约¥30/月")
-  //    先扫单字符货币符号(避免被普通字母误伤),再扫多字符别名。
+  // 3) 内嵌多字符别名/货币代码优先(最长优先),避免 "HK$" 被 "$" 抢先归为 USD、"日元" 被 "元" 归为 CNY
+  for (const [key, code] of MULTI_ALIASES) {
+    if (lower.includes(key) || raw.includes(key)) return code
+  }
   for (const ch of raw) {
     if (ALIASES[ch]) return ALIASES[ch]
-  }
-  for (const key of Object.keys(ALIASES)) {
-    if (key.length > 1 && (lower.includes(key) || raw.includes(key))) return ALIASES[key]
   }
 
   // 4) 兜底
@@ -116,6 +120,7 @@ const FX_ENDPOINT = 'https://open.er-api.com/v6/latest/USD'
 
 let liveRates: Record<string, number> | null = null
 let liveUpdatedAt: number | null = null
+let fxFetchedAt = 0
 let fxVersion = 0
 let fxPromise: Promise<void> | null = null
 
@@ -136,10 +141,10 @@ export function ratesMeta(): RatesMeta {
   return { source: liveRates ? 'live' : 'static', updatedAt: liveUpdatedAt, version: fxVersion }
 }
 
-/** 加载实时汇率(命中缓存或拉取一次);幂等,失败静默回退 */
+/** 加载实时汇率(命中缓存或拉取一次);TTL 过期自动刷新,失败允许后续重试 */
 export function ensureLiveRates(): Promise<void> {
-  if (fxPromise) return fxPromise
-  fxPromise = (async () => {
+  if (fxPromise && (!fxFetchedAt || Date.now() - fxFetchedAt < FX_TTL)) return fxPromise
+  const req = (async () => {
     // 1) 读缓存
     try {
       const raw = localStorage.getItem(FX_CACHE_KEY)
@@ -148,6 +153,7 @@ export function ensureLiveRates(): Promise<void> {
         if (cached?.rates && Date.now() - cached.ts < FX_TTL) {
           liveRates = cached.rates
           liveUpdatedAt = cached.ts
+          fxFetchedAt = cached.ts
           fxVersion++
           return
         }
@@ -156,16 +162,24 @@ export function ensureLiveRates(): Promise<void> {
     // 2) 拉取
     try {
       const res = await fetch(FX_ENDPOINT)
+      if (!res.ok) throw new Error(`fx ${res.status}`)
       const j = await res.json()
       if (j?.result === 'success' && j.rates) {
         liveRates = j.rates as Record<string, number>
         liveUpdatedAt = j.time_last_update_unix ? j.time_last_update_unix * 1000 : Date.now()
+        fxFetchedAt = Date.now()
         fxVersion++
-        try { localStorage.setItem(FX_CACHE_KEY, JSON.stringify({ ts: Date.now(), rates: j.rates })) } catch { /* ignore */ }
+        try { localStorage.setItem(FX_CACHE_KEY, JSON.stringify({ ts: fxFetchedAt, rates: j.rates })) } catch { /* ignore */ }
+      } else {
+        if (fxPromise === req) fxPromise = null
       }
-    } catch { /* 网络失败:保持静态汇率 */ }
+    } catch {
+      /* 网络失败:保持静态汇率,清空 fxPromise 允许后续重试 */
+      if (fxPromise === req) fxPromise = null
+    }
   })()
-  return fxPromise
+  fxPromise = req
+  return req
 }
 
 /** 给定金额 + 原始单位 -> 折算为 USD */

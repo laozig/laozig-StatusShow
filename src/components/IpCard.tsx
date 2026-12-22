@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Globe, MapPin, Wifi, Shield, Clock, RefreshCw, Eye, EyeOff } from 'lucide-react'
+import { Globe, MapPin, Wifi, Shield, RefreshCw, Eye, EyeOff } from 'lucide-react'
 
 export function IpCard() {
   const [data, setData] = useState<any>(null)
@@ -8,21 +8,35 @@ export function IpCard() {
   const [revealed, setRevealed] = useState(false)
 
   useEffect(() => {
-    fetch('https://ipinfo.io/json')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d) setData(d); setLoading(false) })
-      .catch(() => { setError(true); setLoading(false) })
+    const ctrl = new AbortController()
+    fetch('https://ipinfo.io/json', { signal: ctrl.signal })
+      .then(r => {
+        if (!r.ok) throw new Error(`ipinfo ${r.status}`)
+        return r.json()
+      })
+      .then(d => {
+        if (d?.ip) setData(d)
+        else setError(true)
+        setLoading(false)
+      })
+      .catch(err => {
+        if (err?.name === 'AbortError') return
+        setError(true)
+        setLoading(false)
+      })
+    return () => ctrl.abort()
   }, [])
 
   if (error) return null
 
   const ip: string = data?.ip || ''
   const maskedIp = ip.replace(/[0-9a-fA-F]/g, '•')
+  const regionText = [data?.city, data?.region].filter(Boolean).join(' ') || '--'
 
   return (
     <div className="card-glass rounded-xl px-4 py-3 animate-slide-up relative panel-arch">
       <div className="flex items-center gap-2 mb-2">
-        <Globe className="h-3.5 w-3.5 text-primary" />
+        <Globe className="h-3.5 w-3.5 text-primary shrink-0" />
         <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           访客信息
         </span>
@@ -32,11 +46,11 @@ export function IpCard() {
       {!loading && data && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           {/* IP:支持遮掩(默认隐藏,点眼睛查看)*/}
-          <div className="flex items-center gap-2">
-            <Wifi className="h-3 w-3 text-cyan-400 shrink-0" />
-            <div className="min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Wifi className="h-3 w-3 text-cyan-500 dark:text-cyan-400 shrink-0" />
+            <div className="min-w-0 flex-1">
               <div className="text-[10px] text-muted-foreground">IP</div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 min-w-0">
                 <span
                   className={cnIp(revealed)}
                   title={revealed ? ip : '已隐藏'}
@@ -55,9 +69,9 @@ export function IpCard() {
               </div>
             </div>
           </div>
-          <InfoItem icon={<MapPin className="h-3 w-3 text-rose-400" />} label="地区" value={`${data.city || ''} ${data.region || ''}`} />
-          <InfoItem icon={<Globe className="h-3 w-3 text-violet-400" />} label="组织" value={data.org || data.company || '--'} />
-          <InfoItem icon={<Shield className="h-3 w-3 text-emerald-400" />} label="时区" value={data.timezone || '--'} />
+          <InfoItem icon={<MapPin className="h-3 w-3 text-rose-500 dark:text-rose-400 shrink-0" />} label="地区" value={regionText} />
+          <InfoItem icon={<Globe className="h-3 w-3 text-violet-500 dark:text-violet-400 shrink-0" />} label="组织" value={data.org || data.company || '--'} />
+          <InfoItem icon={<Shield className="h-3 w-3 text-emerald-500 dark:text-emerald-400 shrink-0" />} label="时区" value={data.timezone || '--'} />
         </div>
       )}
     </div>
@@ -72,9 +86,9 @@ function cnIp(revealed: boolean): string {
 
 function InfoItem({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2 min-w-0">
       {icon}
-      <div>
+      <div className="min-w-0 flex-1">
         <div className="text-[10px] text-muted-foreground">{label}</div>
         <div className="font-mono font-medium text-foreground/80 truncate" title={value}>{value}</div>
       </div>

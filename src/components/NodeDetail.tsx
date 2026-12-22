@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import {
   Area,
@@ -84,7 +84,10 @@ export function NodeDetail({ node, onClose, showSource, pool, unlocks = [] }: Pr
   useEffect(() => {
     if (!node) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault()
+        onClose()
+      }
     }
     document.addEventListener('keydown', onKey)
     const prev = document.body.style.overflow
@@ -191,42 +194,51 @@ export function NodeDetail({ node, onClose, showSource, pool, unlocks = [] }: Pr
           </div>
         </Section>
 
-        {history.length > 1 && (
-          <Section title={`近 ${history.length * 2} 秒趋势`}>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <Spark
-                data={history}
-                dataKey="cpu"
-                label="CPU %"
-                stroke="#3b82f6"
-                domain={[0, 100]}
-                format={pct}
-              />
-              <Spark
-                data={history}
-                dataKey="mem"
-                label="内存 %"
-                stroke="#10b981"
-                domain={[0, 100]}
-                format={pct}
-              />
-              <Spark
-                data={history}
-                dataKey="netIn"
-                label="下行"
-                stroke="#8b5cf6"
-                format={v => `${bytes(v)}/s`}
-              />
-              <Spark
-                data={history}
-                dataKey="netOut"
-                label="上行"
-                stroke="#f59e0b"
-                format={v => `${bytes(v)}/s`}
-              />
-            </div>
-          </Section>
-        )}
+        {history.length > 1 && (() => {
+          const spanSec = Math.round((history[history.length - 1].t - history[0].t) / 1000)
+          const historyTitle =
+            spanSec <= 0
+              ? '近期趋势'
+              : spanSec >= 120
+                ? `近 ${Math.round(spanSec / 60)} 分钟趋势`
+                : `近 ${spanSec} 秒趋势`
+          return (
+            <Section title={historyTitle}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <Spark
+                  data={history}
+                  dataKey="cpu"
+                  label="CPU %"
+                  stroke="#3b82f6"
+                  domain={[0, 100]}
+                  format={pct}
+                />
+                <Spark
+                  data={history}
+                  dataKey="mem"
+                  label="内存 %"
+                  stroke="#10b981"
+                  domain={[0, 100]}
+                  format={pct}
+                />
+                <Spark
+                  data={history}
+                  dataKey="netIn"
+                  label="下行"
+                  stroke="#8b5cf6"
+                  format={v => `${bytes(v)}/s`}
+                />
+                <Spark
+                  data={history}
+                  dataKey="netOut"
+                  label="上行"
+                  stroke="#f59e0b"
+                  format={v => `${bytes(v)}/s`}
+                />
+              </div>
+            </Section>
+          )
+        })()}
 
         <LatencyBlock
           title="TCP Ping"
@@ -268,11 +280,15 @@ export function NodeDetail({ node, onClose, showSource, pool, unlocks = [] }: Pr
             <KV
               k="核心"
               v={
-                cpu?.physical_cores != null
+                cpu?.physical_cores != null && cpu?.logical_cores != null
                   ? `${cpu.physical_cores} 物理 / ${cpu.logical_cores} 逻辑`
-                  : cpu?.per_core?.length
-                    ? `${cpu.per_core.length} 核`
-                    : null
+                  : cpu?.physical_cores != null
+                    ? `${cpu.physical_cores} 核`
+                    : cpu?.logical_cores != null
+                      ? `${cpu.logical_cores} 逻辑核`
+                      : cpu?.per_core?.length
+                        ? `${cpu.per_core.length} 核`
+                        : null
               }
             />
           </Section>
@@ -389,19 +405,26 @@ interface SparkProps {
 }
 
 function Spark({ data, dataKey, label, stroke, domain, format }: SparkProps) {
-  const last = Number(data.at(-1)?.[dataKey] ?? 0)
-  const id = `g-${dataKey}`
+  let last: number | null = null
+  for (let i = data.length - 1; i >= 0; i--) {
+    const v = data[i]?.[dataKey]
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      last = v
+      break
+    }
+  }
+  const gid = `g-${useId().replace(/:/g, '')}`
   return (
     <div className="rounded-md border bg-card/50 p-3">
       <div className="flex justify-between text-[11px] mb-1">
         <span className="text-muted-foreground">{label}</span>
-        <span className="font-mono">{format(last)}</span>
+        <span className="font-mono">{last != null ? format(last) : '—'}</span>
       </div>
       <div className="h-20">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={data} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
             <defs>
-              <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={stroke} stopOpacity={0.35} />
                 <stop offset="100%" stopColor={stroke} stopOpacity={0} />
               </linearGradient>
@@ -418,7 +441,7 @@ function Spark({ data, dataKey, label, stroke, domain, format }: SparkProps) {
               dataKey={dataKey}
               stroke={stroke}
               strokeWidth={1.5}
-              fill={`url(#${id})`}
+              fill={`url(#${gid})`}
               isAnimationActive={false}
             />
           </AreaChart>
@@ -462,12 +485,16 @@ function nearestSample(
   return best
 }
 
-function lastValue(data: ReturnType<typeof buildLatencyChart>['data'], name: string): number | null {
+function lastPoint(data: ReturnType<typeof buildLatencyChart>['data'], name: string): { t: number; v: number } | null {
   for (let i = data.length - 1; i >= 0; i--) {
     const v = data[i][name]
-    if (typeof v === 'number') return v
+    if (typeof v === 'number') return { t: data[i].t, v }
   }
   return null
+}
+
+function lastValue(data: ReturnType<typeof buildLatencyChart>['data'], name: string): number | null {
+  return lastPoint(data, name)?.v ?? null
 }
 
 function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hideWhenEmpty }: LatencyBlockProps) {
@@ -502,6 +529,14 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
   const [nearSeries, setNearSeries] = useState<string | null>(null)
   const chartBoxRef = useRef<HTMLDivElement>(null)
   const empty = data.length === 0
+  const hiddenBlock = Boolean(hideWhenEmpty && empty && !loading)
+
+  // 切换节点时重置来源隐藏/悬停状态
+  useEffect(() => {
+    setHidden(new Set())
+    setHoveredSeries(null)
+    setNearSeries(null)
+  }, [uuid])
 
   const visibleSeries = series.filter(s => !hidden.has(s.name))
   const focusedSeries = hoveredSeries ? visibleSeries.filter(s => s.name === hoveredSeries) : visibleSeries
@@ -577,16 +612,19 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
     setNearSeries(prev => (prev === best ? prev : best))
   }
 
-  // 触屏: 容器上绑原生 touch(passive:false 才能 preventDefault 防止滑动时页面滚动)
+  // 触屏: 容器上绑原生 touch(仅水平滑动时 preventDefault,避免劫持移动端纵向滚动)
   const touchRef = useRef({ data, cap: yd.cap, visibleSeries, seriesSamples })
   touchRef.current = { data, cap: yd.cap, visibleSeries, seriesSamples }
   useEffect(() => {
     const el = chartBoxRef.current
-    if (!el) return
-    const onTouch = (e: TouchEvent) => {
-      const touch = e.touches[0]
+    if (!el || hiddenBlock) return
+    let startX = 0
+    let startY = 0
+    let lockedAxis: 'x' | 'y' | null = null
+
+    const pickNearest = (touch: Touch) => {
       const { data, cap, visibleSeries, seriesSamples } = touchRef.current
-      if (!touch || data.length === 0) return
+      if (data.length === 0) return
       const rect = el.getBoundingClientRect()
       const plotLeft = 46
       const plotW = rect.width - plotLeft - 12
@@ -607,15 +645,46 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
         }
       }
       setNearSeries(prev => (prev === best ? prev : best))
-      if (e.type === 'touchmove') e.preventDefault()
     }
-    el.addEventListener('touchstart', onTouch, { passive: false })
-    el.addEventListener('touchmove', onTouch, { passive: false })
+
+    const onTouchStart = (e: TouchEvent) => {
+      const touch = e.touches[0]
+      if (!touch) return
+      startX = touch.clientX
+      startY = touch.clientY
+      lockedAxis = null
+      pickNearest(touch)
+    }
+
+    const onTouchMove = (e: TouchEvent) => {
+      const touch = e.touches[0]
+      if (!touch) return
+      const dx = touch.clientX - startX
+      const dy = touch.clientY - startY
+      if (!lockedAxis && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+        lockedAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y'
+      }
+      if (lockedAxis === 'y') return
+      if (lockedAxis === 'x') e.preventDefault()
+      pickNearest(touch)
+    }
+
+    const onTouchEnd = () => {
+      lockedAxis = null
+      setNearSeries(null)
+    }
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: false })
+    el.addEventListener('touchend', onTouchEnd)
+    el.addEventListener('touchcancel', onTouchEnd)
     return () => {
-      el.removeEventListener('touchstart', onTouch)
-      el.removeEventListener('touchmove', onTouch)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('touchend', onTouchEnd)
+      el.removeEventListener('touchcancel', onTouchEnd)
     }
-  }, [])
+  }, [hiddenBlock, empty])
 
   const toggle = (name: string) =>
     setHidden(prev => {
@@ -627,12 +696,14 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
 
   // 头部概览:单来源取最新值,多来源取最优来源的平均
   const primaryStat = stats.find(s => focusedSeries.some(v => v.name === s.name)) ?? stats[0]
-  const headline = single
-    ? lastValue(data, focusedSeries[0].name)
+  const singleSeries = single ? focusedSeries[0] : null
+  const singleLastPt = singleSeries ? lastPoint(data, singleSeries.name) : null
+  const headline = singleSeries
+    ? (singleLastPt?.v ?? null)
     : (primaryStat?.avg ?? null)
   const q = latencyQuality(headline)
-  const avgForRef = single ? (stats.find(s => s.name === focusedSeries[0].name)?.avg ?? null) : null
-  const lastT = data.length ? data[data.length - 1].t : null
+  const avgForRef = singleSeries ? (stats.find(s => s.name === singleSeries.name)?.avg ?? null) : null
+  const lastT = singleLastPt?.t ?? null
   const chartHeadline = headline != null ? Math.min(headline, yd.cap) : headline
   const chartAvgForRef = avgForRef != null ? Math.min(avgForRef, yd.cap) : avgForRef
 
@@ -645,7 +716,7 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
   }, [lossKey, showLossLines])
 
   // HTTP 等可选探测:后端无该类型数据时整块隐藏
-  if (hideWhenEmpty && empty && !loading) return null
+  if (hiddenBlock) return null
 
   return (
     <Section title={`${title} · 近 ${range.label}`}>
@@ -677,7 +748,7 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
             className={cn(
               'px-2 py-1 rounded-md text-[10px] font-medium border transition-colors',
               showLossLines
-                ? 'border-rose-500/35 bg-rose-500/10 text-rose-300 hover:bg-rose-500/15'
+                ? 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300 hover:bg-rose-500/15'
                 : 'border-border bg-muted text-muted-foreground hover:text-foreground'
             )}
             title={showLossLines ? '隐藏丢包竖线' : '显示丢包竖线'}
@@ -719,7 +790,7 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
                 {visibleSeries.map(s => {
                   const isFocused = !hoveredSeries || s.name === hoveredSeries
                   return (
-                    <linearGradient key={s.name} id={`lat-${slug(s.name)}`} x1="0" y1="0" x2="0" y2="1">
+                    <linearGradient key={s.name} id={`lat-${type}-${slug(s.name)}`} x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor={s.color} stopOpacity={single && isFocused ? 0.28 : 0.14} />
                       <stop offset="60%" stopColor={s.color} stopOpacity={single && isFocused ? 0.08 : 0.04} />
                       <stop offset="100%" stopColor={s.color} stopOpacity={0} />
@@ -767,13 +838,13 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
                 cursor={{ stroke: 'hsl(var(--primary))', strokeOpacity: 0.2, strokeWidth: 1, strokeDasharray: '4 4' }}
                 isAnimationActive={false}
               />
-              {chartAvgForRef != null && (
+              {singleSeries && chartAvgForRef != null && avgForRef != null && (
                 <ReferenceLine
                   y={chartAvgForRef}
-                  stroke={visibleSeries[0].color}
+                  stroke={singleSeries.color}
                   strokeDasharray="4 4"
                   strokeOpacity={0.45}
-                  label={{ value: `均 ${avgForRef.toFixed(0)}ms`, fontSize: 10, fill: visibleSeries[0].color, position: 'right' }}
+                  label={{ value: `均 ${avgForRef.toFixed(0)}ms`, fontSize: 10, fill: singleSeries.color, position: 'insideTopRight' }}
                 />
               )}
               {[...visibleSeries]
@@ -796,7 +867,7 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
                       strokeWidth={width}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      fill={filled ? `url(#lat-${slug(s.name)})` : 'none'}
+                      fill={filled ? `url(#lat-${type}-${slug(s.name)})` : 'none'}
                       fillOpacity={filled ? 1 : 0}
                       connectNulls
                       isAnimationActive={false}
@@ -822,12 +893,12 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
                   ))
               })}
               {/* 当前值高亮点(单来源)*/}
-              {single && lastT != null && chartHeadline != null && (
+              {singleSeries && lastT != null && chartHeadline != null && (
                 <ReferenceDot
                   x={lastT}
                   y={chartHeadline}
                   r={3.5}
-                  fill={visibleSeries[0].color}
+                  fill={singleSeries.color}
                   stroke="hsl(var(--background))"
                   strokeWidth={2}
                   isFront
@@ -1111,7 +1182,7 @@ function CostSection({ meta }: { meta: NodeMeta }) {
 
   return (
     <Section title="费用">
-      <KV k="月费" v={meta.price > 0 ? `${formatMoney(meta.price, code)} / ${meta.priceCycle} 天` : null} />
+      <KV k="费用" v={meta.price > 0 ? `${formatMoney(meta.price, code)} / ${meta.priceCycle} 天` : null} />
       <KV k="到期" v={meta.expireTime || null} />
       <KV k="剩余" v={<span className={daysClass}>{daysLabel}</span>} />
       <KV k="剩余价值" v={meta.price > 0 ? formatMoney(value, code) : null} />

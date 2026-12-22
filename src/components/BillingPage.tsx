@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft, Server, Coins, AlertTriangle, Wallet,
   CalendarClock, TrendingUp, ArrowUpDown,
@@ -43,10 +43,27 @@ export function BillingPage({ nodes, onClose }: Props) {
     [nodes, fx.version],
   )
 
-  // 默认展示币种 = 节点里最常用的那个(直观体现币种识别)
-  const [displayCode, setDisplayCode] = useState(dominant)
+  // 默认展示币种 = 节点里最常用的那个(节点异步加载完前自动跟随 dominant,用户手动点选后固定)
+  const [pickedCode, setPickedCode] = useState<string | null>(null)
+  const displayCode = pickedCode ?? dominant
   const [sortKey, setSortKey] = useState<SortKey>('monthly')
   const cur = getCurrency(displayCode)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prev
+    }
+  }, [onClose])
 
   const warningCount = items.filter(i => i.remainingDays != null && i.remainingDays > 0 && i.remainingDays <= 30).length
   const expiredCount = items.filter(i => i.remainingDays != null && i.remainingDays <= 0).length
@@ -102,7 +119,7 @@ export function BillingPage({ nodes, onClose }: Props) {
                 {CURRENCIES.map(c => (
                   <button
                     key={c.code}
-                    onClick={() => setDisplayCode(c.code)}
+                    onClick={() => setPickedCode(c.code)}
                     title={c.name}
                     className={cn(
                       'px-2.5 py-1 rounded-lg text-xs font-mono transition-all',
@@ -416,7 +433,7 @@ function computeBilling(nodes: Map<string, Node>) {
     })
   }
 
-  const byCurrency = [...buckets.values()].sort((a, b) => b.monthlyOriginal - a.monthlyOriginal)
+  const byCurrency = [...buckets.values()].sort((a, b) => b.monthlyUsd - a.monthlyUsd)
   const dominant = byCurrency[0]?.code ?? 'CNY'
 
   return { items, monthlyUsd, cycleUsd, remainingUsd, byCurrency, dominant }

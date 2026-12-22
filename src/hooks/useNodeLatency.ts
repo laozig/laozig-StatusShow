@@ -28,14 +28,36 @@ export function useNodeLatency(
 
   useEffect(() => {
     setRows([])
+    setLoading(false)
 
     if (!pool || !source || !uuid) return
     const entry = pool.entries.find(e => e.name === source)
     if (!entry) return
 
     let cancelled = false
+    let reqId = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const clearTimer = () => {
+      if (timer != null) {
+        clearTimeout(timer)
+        timer = null
+      }
+    }
+
+    const schedule = () => {
+      clearTimer()
+      if (cancelled || document.visibilityState !== 'visible') return
+      timer = setTimeout(() => {
+        timer = null
+        fetchOnce()
+      }, REFRESH_MS)
+    }
 
     const fetchOnce = async () => {
+      if (cancelled) return
+      clearTimer()
+      const myId = ++reqId
       const now = Date.now()
       const window: [number, number] = [now - windowMs, now]
       // 按窗口大小估算 limit: 假设每来源约 2 分钟一次采样,最多 10 个来源
@@ -48,19 +70,28 @@ export function useNodeLatency(
           [{ uuid }, { timestamp_from_to: window }, { type }, { limit }],
           QUERY_TIMEOUT_MS,
         )
-        if (!cancelled) setRows(clean(res))
+        if (!cancelled && myId === reqId) setRows(clean(res))
       } catch {
         /* 单次失败保留上次数据 */
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled && myId === reqId) {
+          setLoading(false)
+          schedule()
+        }
       }
     }
 
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') fetchOnce()
+      else clearTimer()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+
     fetchOnce()
-    const timer = setInterval(fetchOnce, REFRESH_MS)
     return () => {
       cancelled = true
-      clearInterval(timer)
+      clearTimer()
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [pool, source, uuid, type, windowMs])
 

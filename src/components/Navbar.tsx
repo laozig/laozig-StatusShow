@@ -24,23 +24,40 @@ interface Props {
   onCompareModeChange: () => void
   onBilling: () => void
   onTheme: () => void
-  searchRef?: React.RefObject<HTMLInputElement>
+  searchFocusRef?: React.MutableRefObject<(() => void) | null>
 }
 
 export function Navbar({
   siteName, logo, query, onQuery, view, onView, sort, onSort,
-  density, onDensityChange, compareMode, onCompareModeChange, onBilling, onTheme, searchRef
+  density, onDensityChange, compareMode, onCompareModeChange, onBilling, onTheme, searchFocusRef
 }: Props) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [stuck, setStuck] = useState(false)
-  const internalRef = useRef<HTMLInputElement>(null)
-  const inputRef = searchRef || internalRef
+  const desktopSearchRef = useRef<HTMLInputElement>(null)
+  const mobileSearchRef = useRef<HTMLInputElement>(null)
   const headerRef = useRef<HTMLElement>(null)
   const moreRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (searchOpen) inputRef.current?.focus()
+    if (!searchFocusRef) return
+    searchFocusRef.current = () => {
+      if (typeof window !== 'undefined' && window.matchMedia('(min-width: 640px)').matches) {
+        desktopSearchRef.current?.focus()
+        desktopSearchRef.current?.select()
+      } else {
+        setSearchOpen(true)
+        window.setTimeout(() => {
+          mobileSearchRef.current?.focus()
+          mobileSearchRef.current?.select()
+        }, 30)
+      }
+    }
+    return () => { searchFocusRef.current = null }
+  }, [searchFocusRef])
+
+  useEffect(() => {
+    if (searchOpen) mobileSearchRef.current?.focus()
   }, [searchOpen])
 
   useEffect(() => {
@@ -60,14 +77,24 @@ export function Navbar({
         setMoreOpen(false)
       }
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault()
+        setMoreOpen(false)
+      }
+    }
     document.addEventListener('click', onClick, true)
-    return () => document.removeEventListener('click', onClick, true)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [moreOpen])
 
   return (
     <header
       ref={headerRef}
-      className={`sticky top-0 z-10 transition-[background-color,backdrop-filter,border-color] duration-200 ${
+      className={`sticky top-0 z-30 transition-[background-color,backdrop-filter,border-color] duration-200 ${
         stuck
           ? 'border-b border-border/40 backdrop-blur bg-background/70'
           : 'border-b border-transparent'
@@ -91,7 +118,7 @@ export function Navbar({
         </a>
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           <div className="hidden sm:block">
-            <Search value={query} onChange={onQuery} />
+            <Search ref={desktopSearchRef} value={query} onChange={onQuery} />
           </div>
           <Button
             variant="outline"
@@ -151,8 +178,8 @@ export function Navbar({
               <MoreHorizontal className="h-4 w-4" />
             </Button>
             {moreOpen && (
-              <div className="absolute right-0 top-full mt-1 flex flex-wrap items-center gap-1 p-1.5 rounded-xl border border-border bg-popover shadow-lg z-20 animate-fade-in max-w-[200px]">
-                <SortMenu value={sort} onChange={onSort} />
+              <div className="absolute right-0 top-full mt-1 flex flex-nowrap items-center gap-1 p-1.5 rounded-xl border border-border bg-popover shadow-lg z-20 animate-fade-in w-max">
+                <SortMenu value={sort} onChange={v => { onSort(v); setMoreOpen(false) }} align="left" />
                 <ThemeToggle />
                 <DensityToggle value={density} onChange={onDensityChange} />
                 <Button
@@ -191,11 +218,17 @@ export function Navbar({
       <div
         aria-hidden={!searchOpen}
         className={`sm:hidden overflow-hidden transition-all duration-150 ease-out ${
-          searchOpen ? 'max-h-20 opacity-100' : 'max-h-0 opacity-0'
+          searchOpen ? 'max-h-20 opacity-100' : 'max-h-0 opacity-0 pointer-events-none'
         }`}
       >
         <div className="px-3 pt-1 pb-2">
-          <Search ref={inputRef} value={query} onChange={onQuery} className="w-full" />
+          <Search
+            ref={mobileSearchRef}
+            value={query}
+            onChange={onQuery}
+            className="w-full"
+            tabIndex={searchOpen ? 0 : -1}
+          />
         </div>
       </div>
     </header>

@@ -74,17 +74,33 @@ function blankAgent(uuid: string, source: string): Agent {
   return { uuid, source, meta: emptyMeta(), static: {} }
 }
 
+function toFiniteNum(v: unknown): number {
+  if (v == null) return NaN
+  if (typeof v === 'string' && v.trim() === '') return NaN
+  return Number(v)
+}
+
+function toMetaBool(v: unknown): boolean {
+  if (typeof v === 'boolean') return v
+  if (typeof v === 'number') return v !== 0
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase()
+    return s === 'true' || s === '1'
+  }
+  return false
+}
+
 function parseMeta(raw: Record<string, unknown>): NodeMeta {
-  const lat = Number(raw.metadata_latitude)
-  const lng = Number(raw.metadata_longitude)
-  const order = Number(raw.metadata_order)
-  const price = Number(raw.metadata_price)
-  const cycle = Number(raw.metadata_price_cycle)
+  const lat = toFiniteNum(raw.metadata_latitude)
+  const lng = toFiniteNum(raw.metadata_longitude)
+  const order = toFiniteNum(raw.metadata_order)
+  const price = toFiniteNum(raw.metadata_price)
+  const cycle = toFiniteNum(raw.metadata_price_cycle)
   return {
     name: raw.metadata_name ? String(raw.metadata_name) : '',
     region: raw.metadata_region ? String(raw.metadata_region) : '',
     tags: Array.isArray(raw.metadata_tags) ? raw.metadata_tags.filter(Boolean) : [],
-    hidden: Boolean(raw.metadata_hidden),
+    hidden: toMetaBool(raw.metadata_hidden),
     virtualization: raw.metadata_virtualization ? String(raw.metadata_virtualization) : '',
     lat: Number.isFinite(lat) ? lat : null,
     lng: Number.isFinite(lng) ? lng : null,
@@ -97,15 +113,15 @@ function parseMeta(raw: Record<string, unknown>): NodeMeta {
 }
 
 function sampleFrom(row: DynamicSummary): HistorySample {
-  const memTotal = row.total_memory || 0
-  const diskTotal = row.total_space || 0
+  const memTotal = row.total_memory ?? 0
+  const diskTotal = row.total_space ?? 0
   return {
     t: row.timestamp,
     cpu: row.cpu_usage ?? null,
-    mem: memTotal && row.used_memory != null ? (row.used_memory / memTotal) * 100 : null,
+    mem: memTotal > 0 && row.used_memory != null ? (row.used_memory / memTotal) * 100 : null,
     disk:
-      diskTotal && row.available_space != null
-        ? ((diskTotal - row.available_space) / diskTotal) * 100
+      diskTotal > 0 && row.available_space != null
+        ? (Math.max(0, diskTotal - row.available_space) / diskTotal) * 100
         : null,
     netIn: row.receive_speed ?? 0,
     netOut: row.transmit_speed ?? 0,
@@ -122,21 +138,34 @@ export function useNodes(config: SiteConfig | null) {
   const [pool, setPool] = useState<BackendPool | null>(null)
 
   useEffect(() => {
+    setAgents(new Map())
+    setLive(new Map())
+    setHistory(new Map())
+    setErrors([])
+
     if (!config?.site_tokens?.length) {
+      setPool(null)
       setLoading(false)
       return
     }
+    setLoading(true)
+
+    let disposed = false
+    let bootstrapped = false
+    let ticking = false
+
     const pool = new BackendPool(config.site_tokens)
     setPool(pool)
-    const sourceUuids = new Map<string, string[]>()
+    const sourceUuids = new Map<PoolEntry, string[]>()
 
     const loadMetaStatic = async (entry: PoolEntry, uuids: string[]) => {
-      if (!uuids.length) return
+      if (!uuids.length || disposed) return
       const kvItems = uuids.flatMap(u => META_KEYS.map(k => ({ namespace: u, key: k })))
       const [meta, stat] = await Promise.allSettled([
         kvGetMulti(entry.client, kvItems),
         staticDataMulti(entry.client, uuids, STATIC_FIELDS),
       ])
+      if (disposed) return
 
       setAgents(prev => {
         const next = new Map(prev)
@@ -166,95 +195,82 @@ export function useNodes(config: SiteConfig | null) {
       })
     }
 
-    const bootstrap = async () => {
-      const agentsRes = await pool.fanout(listAgentUuids)
-      setErrors(agentsRes.errors)
-
-      const seed = new Map<string, Agent>()
-      for (const { source, rows } of agentsRes.ok) {
-        const uuids = rows ?? []
-        sourceUuids.set(source, uuids)
-        for (const uuid of uuids) seed.set(uuid, blankAgent(uuid, source))
-      }
-      setAgents(seed)
-
-      await Promise.all(pool.entries.map(e => loadMetaStatic(e, sourceUuids.get(e.name) || [])))
-
-      await tickDynamic()
-      setLoading(false)
-    }
-
     const tickDynamic = async () => {
-      const updates: DynamicSummary[] = []
-      const okSources = new Set<string>()
-      await Promise.allSettled(
-        pool.entries.map(async entry => {
-          let uuids = sourceUuids.get(entry.name) || []
-          // 启动时没连上的后端:重试拉取节点列表,成功则补种 meta/static
-          if (!uuids.length) {
+      if (disposed || ticking) return
+      ticking = true
+      try {
+        const updates: DynamicSummary[] = []
+        const okSources = new Set<string>()
+        await Promise.allSettled(
+          pool.entries.map(async entry => {
+            if (disposed) return
+            let uuids = sourceUuids.get(entry) || []
+            // 启动时没连上的后端:重试拉取节点列表,成功则补种 meta/static
+            if (!uuids.length) {
+              try {
+                const fresh = await listAgentUuids(entry.client)
+                if (disposed) return
+                if (fresh.length) {
+                  sourceUuids.set(entry, fresh)
+                  uuids = fresh
+                  setAgents(prev => {
+                    const next = new Map(prev)
+                    for (const u of fresh) if (!next.has(u)) next.set(u, blankAgent(u, entry.name))
+                    return next
+                  })
+                  await loadMetaStatic(entry, fresh)
+                }
+              } catch {}
+            }
+            if (!uuids.length || disposed) return
             try {
-              const fresh = await listAgentUuids(entry.client)
-              if (fresh.length) {
-                sourceUuids.set(entry.name, fresh)
-                uuids = fresh
-                setAgents(prev => {
-                  const next = new Map(prev)
-                  for (const u of fresh) if (!next.has(u)) next.set(u, blankAgent(u, entry.name))
-                  return next
-                })
-                await loadMetaStatic(entry, fresh)
-              }
+              const rows = await dynamicSummaryMulti(entry.client, uuids, DYNAMIC_FIELDS)
+              for (const row of rows || []) updates.push(row)
+              okSources.add(entry.name)
             } catch {}
-          }
-          if (!uuids.length) return
-          try {
-            const rows = await dynamicSummaryMulti(entry.client, uuids, DYNAMIC_FIELDS)
-            for (const row of rows || []) updates.push(row)
-            okSources.add(entry.name)
-          } catch {}
-        }),
-      )
-
-      // 后端恢复后清掉它启动时残留的错误条
-      if (okSources.size) {
-        setErrors(prev =>
-          prev.some(e => okSources.has(e.source))
-            ? prev.filter(e => !okSources.has(e.source))
-            : prev,
+          }),
         )
-      }
+        if (disposed) return
 
-      if (!updates.length) return
-
-      setLive(prev => {
-        const next = new Map(prev)
-        for (const row of updates) next.set(row.uuid, row)
-        return next
-      })
-      setHistory(prev => {
-        const next = new Map(prev)
-        for (const row of updates) {
-          const arr = next.get(row.uuid) || []
-          const sample = sampleFrom(row)
-          // 去重:同一 timestamp 不重复追加;时间戳回退(后端时钟漂移)也跳过
-          const last = arr[arr.length - 1]
-          const dedup = last && last.t >= sample.t ? arr : arr.concat(sample)
-          next.set(row.uuid, dedup.slice(-HISTORY_LIMIT))
+        // 后端恢复后清掉它启动时残留的错误条
+        if (okSources.size) {
+          setErrors(prev =>
+            prev.some(e => okSources.has(e.source))
+              ? prev.filter(e => !okSources.has(e.source))
+              : prev,
+          )
         }
-        return next
-      })
-    }
 
-    bootstrap().catch((e: unknown) => {
-      setErrors(prev => [...prev, { source: '*', error: e }])
-      setLoading(false)
-    })
+        if (!updates.length) return
+
+        setLive(prev => {
+          const next = new Map(prev)
+          for (const row of updates) next.set(row.uuid, row)
+          return next
+        })
+        setHistory(prev => {
+          const next = new Map(prev)
+          for (const row of updates) {
+            const arr = next.get(row.uuid) || []
+            const sample = sampleFrom(row)
+            // 去重:同一 timestamp 不重复追加;时间戳回退(后端时钟漂移)也跳过
+            const last = arr[arr.length - 1]
+            const dedup = last && last.t >= sample.t ? arr : arr.concat(sample)
+            next.set(row.uuid, dedup.slice(-HISTORY_LIMIT))
+          }
+          return next
+        })
+      } finally {
+        ticking = false
+      }
+    }
 
     // 后台标签页暂停轮询,省带宽与后端压力;切回前台立即刷新一次再恢复
     let dynTimer: ReturnType<typeof setInterval> | null = null
     let clockTimer: ReturnType<typeof setInterval> | null = null
     const startTimers = () => {
-      if (dynTimer == null) dynTimer = setInterval(tickDynamic, DYN_INTERVAL_MS)
+      if (disposed) return
+      if (bootstrapped && dynTimer == null) dynTimer = setInterval(tickDynamic, DYN_INTERVAL_MS)
       if (clockTimer == null) clockTimer = setInterval(() => setTick(t => t + 1), 5000)
     }
     const stopTimers = () => {
@@ -262,9 +278,48 @@ export function useNodes(config: SiteConfig | null) {
       if (clockTimer != null) { clearInterval(clockTimer); clockTimer = null }
     }
 
+    const bootstrap = async () => {
+      const settled = await Promise.allSettled(
+        pool.entries.map(entry => listAgentUuids(entry.client).then(rows => ({ entry, rows }))),
+      )
+      if (disposed) return
+
+      const errs: BackendError[] = []
+      const seed = new Map<string, Agent>()
+      settled.forEach((r, i) => {
+        const entry = pool.entries[i]
+        if (r.status === 'fulfilled') {
+          const uuids = r.value.rows ?? []
+          sourceUuids.set(entry, uuids)
+          for (const uuid of uuids) seed.set(uuid, blankAgent(uuid, entry.name))
+        } else {
+          errs.push({ source: entry.name, error: r.reason })
+        }
+      })
+      setErrors(errs)
+      setAgents(seed)
+
+      await Promise.all(pool.entries.map(e => loadMetaStatic(e, sourceUuids.get(e) || [])))
+      if (disposed) return
+
+      await tickDynamic()
+      if (disposed) return
+      bootstrapped = true
+      setLoading(false)
+      if (document.visibilityState === 'visible') startTimers()
+    }
+
+    bootstrap().catch((e: unknown) => {
+      if (disposed) return
+      setErrors(prev => [...prev, { source: '*', error: e }])
+      bootstrapped = true
+      setLoading(false)
+      if (document.visibilityState === 'visible') startTimers()
+    })
+
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        tickDynamic()
+        if (bootstrapped) tickDynamic()
         startTimers()
       } else {
         stopTimers()
@@ -275,6 +330,7 @@ export function useNodes(config: SiteConfig | null) {
     if (document.visibilityState === 'visible') startTimers()
 
     return () => {
+      disposed = true
       stopTimers()
       document.removeEventListener('visibilitychange', onVisible)
       setPool(null)

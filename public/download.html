@@ -173,7 +173,12 @@
     const fileListEl = document.getElementById('file-list')
     const overallProgress = document.getElementById('overall-progress')
     const overallBar = document.getElementById('overall-bar')
-    const getRandStr = () => Date.now() + '-' + crypto.randomUUID().replaceAll(/-/g, "").slice(10)
+    const getRandStr = () => {
+      const s = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replaceAll(/-/g, '').slice(10)
+        : Math.random().toString(36).slice(2)
+      return Date.now() + '-' + s
+    }
 
     // 需要脱敏的文件：site_tokens 替换为占位符，防止泄露真实凭据
     const SENSITIVE_FILES = new Set(['config.json'])

@@ -173,7 +173,13 @@ export function WorldMap({ nodes, onOpen }: Props) {
     liveRef.current = { byCountry, onOpen }
   })
 
-  const option = useMemo(() => buildOption(byCountry, accent), [dataSig, ready, accent.h, accent.s])
+  useEffect(() => {
+    if (pickedA2 && !byCountry.has(pickedA2)) {
+      setPickedA2(null)
+    }
+  }, [pickedA2, byCountry])
+
+  const option = useMemo(() => buildOption(byCountry, accent), [dataSig, ready, accent.h, accent.s, accent.isLight])
 
   useEffect(() => {
     if (!ready || !wrapRef.current) return
@@ -387,12 +393,12 @@ function NodePopover({
   return (
     <div
       data-state={open ? 'open' : 'closed'}
-      className="absolute right-3 top-3 z-20 w-64 rounded-lg border border-border bg-popover text-popover-foreground shadow-xl overflow-hidden origin-top-right duration-150 fill-mode-forwards data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
+      className="absolute right-3 top-3 z-20 w-64 max-w-[calc(100%-1.5rem)] max-h-[calc(100%-1.5rem)] flex flex-col rounded-lg border border-border bg-popover text-popover-foreground shadow-xl overflow-hidden origin-top-right duration-150 fill-mode-forwards data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
       onClick={e => e.stopPropagation()}
       onMouseDown={e => e.stopPropagation()}
     >
-      <div key={a2} className="animate-in fade-in-0 duration-100 fill-mode-forwards">
-        <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border/70">
+      <div key={a2} className="flex flex-col min-h-0 flex-1 animate-in fade-in-0 duration-100 fill-mode-forwards">
+        <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border/70 shrink-0">
           <Flag code={a2} className="shrink-0" />
           <div className="flex-1 min-w-0">
             <div className="text-sm font-semibold truncate leading-tight">{cname}</div>
@@ -404,19 +410,19 @@ function NodePopover({
           <button
             onClick={onClose}
             aria-label="关闭"
-            className="-mr-1 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
+            className="-mr-1 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-accent-foreground hover:bg-accent shrink-0"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
-        <div className="max-h-72 overflow-auto py-1">
+        <div className="flex-1 min-h-0 overflow-y-auto py-1">
           {entry.nodes.map(n => {
             const logo = distroLogo(n)
             return (
               <button
                 key={n.uuid}
                 onClick={() => onPick(n.uuid)}
-                className="group w-full flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent text-left transition-colors"
+                className="group w-full flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground text-left transition-colors"
               >
                 <StatusDot online={n.online} className="w-1.5 h-1.5 ring-1" />
                 {logo && (
@@ -427,8 +433,8 @@ function NodePopover({
                     loading="lazy"
                   />
                 )}
-                <span className="truncate flex-1 text-foreground/90">{displayName(n)}</span>
-                <ChevronRight className="h-3 w-3 text-muted-foreground/40 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:text-muted-foreground" />
+                <span className="truncate flex-1">{displayName(n)}</span>
+                <ChevronRight className="h-3 w-3 text-muted-foreground/40 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:text-current" />
               </button>
             )
           })}

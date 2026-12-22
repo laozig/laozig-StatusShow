@@ -13,7 +13,7 @@ import { usePins } from '../hooks/usePins'
 import { billingText, billingClass, type BillingView } from '../hooks/useTrafficBilling'
 import { streamUnlockCompactText, streamUnlockToneClass, type StreamUnlockView } from '../hooks/useStreamUnlocks'
 import type { Node } from '../types'
-import { memo, type ReactNode } from 'react'
+import { memo, useId, type ReactNode } from 'react'
 
 interface Props {
   node: Node
@@ -249,6 +249,8 @@ function nodeCardPropsEqual(a: Props, b: Props) {
     x.uuid === y.uuid &&
     x.online === y.online &&
     x.dynamic?.timestamp === y.dynamic?.timestamp &&
+    relativeAge(x.dynamic?.timestamp) === relativeAge(y.dynamic?.timestamp) &&
+    x.history.length === y.history.length &&
     x.meta === y.meta &&
     x.static === y.static &&
     a.unlocks === b.unlocks &&
@@ -274,6 +276,7 @@ function extractGpu(gpu: unknown): string | null {
 }
 
 function CardSpark({ values }: { values: (number | null)[] }) {
+  const uid = useId().replace(/:/g, '')
   const pts = values.filter((v): v is number => v != null)
   if (pts.length < 2) return null
   const w = 100
@@ -293,7 +296,7 @@ function CardSpark({ values }: { values: (number | null)[] }) {
   const line = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
   const area = `${coords[0][0].toFixed(1)},${h} ${line} ${coords[coords.length - 1][0].toFixed(1)},${h}`
   const last = pts[pts.length - 1]
-  const gid = `cs-${Math.round(coords[0][1] * 100)}-${n}`
+  const gid = `cs-${uid}`
 
   return (
     <div className="text-primary">

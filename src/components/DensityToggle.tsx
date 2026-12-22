@@ -1,6 +1,5 @@
 import { Rows3, Rows2, Rows } from 'lucide-react'
 import { Button } from './ui/button'
-import { cn } from '../utils/cn'
 
 export type Density = 'compact' | 'normal' | 'relaxed'
 const KEY = 'nodeget.density'
@@ -41,9 +40,14 @@ export function DensityToggle({ value, onChange }: { value: Density; onChange: (
 }
 
 export function initialDensity(): Density {
-  return (localStorage.getItem(KEY) as Density) || 'normal'
+  try {
+    const v = localStorage.getItem(KEY) as Density | null
+    return v && CYCLE.includes(v) ? v : 'normal'
+  } catch {
+    return 'normal'
+  }
 }
 
 export function saveDensity(d: Density) {
-  localStorage.setItem(KEY, d)
+  try { localStorage.setItem(KEY, d) } catch { /* ignore */ }
 }

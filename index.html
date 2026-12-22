@@ -33,7 +33,8 @@
       (function () {
         try {
           var root = document.documentElement
-          var mode = localStorage.getItem('nodeget.theme') || 'dark'
+          var rawMode = localStorage.getItem('nodeget.theme')
+          var mode = (rawMode === 'light' || rawMode === 'dark' || rawMode === 'system') ? rawMode : 'dark'
           var dark = mode === 'dark' ||
             (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
           root.classList.add(dark ? 'dark' : 'light')

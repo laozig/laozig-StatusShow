@@ -14,7 +14,7 @@ const zipDistPath = resolve(projectRoot, 'dist', zipFilename)
 
 // 创建 ZIP 输出流
 const zipOutput = createWriteStream(zipTempPath)
-const archive = new ZipArchive('zip', { zlib: { level: 9 } })
+const archive = new ZipArchive({ zlib: { level: 9 } })
 
 // 监听完成事件
 zipOutput.on('close', () => {
@@ -33,7 +33,7 @@ archive.pipe(zipOutput)
 
 // 添加 dist 文件夹到压缩包根目录，但排除真实 config.json（含 token）
 // config.json 已在 build-template-config.mjs 中写入占位版本，安全随包发布
-archive.directory('dist/', false, (entry) => {
+archive.directory(resolve(projectRoot, 'dist'), false, (entry) => {
   // 排除 zip 自身和真实配置文件（build-config.mjs 写入的 config.real.json）
   if (entry.name === 'NodeGet-StatusShow.zip' || entry.name === 'config.real.json') {
     return false

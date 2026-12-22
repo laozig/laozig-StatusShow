@@ -29,6 +29,9 @@ export class RpcClient {
   private pending = new Map<string, Pending>()
   private outbox: { id: string; payload: string }[] = []
   private closed = false
+  private connectTimer: ReturnType<typeof setTimeout> | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private failInitial: ((msg: string) => void) | null = null
   opened: Promise<void>
 
   constructor(url: string, token: string, name?: string) {
@@ -41,19 +44,36 @@ export class RpcClient {
       const ok = () => {
         if (done) return
         done = true
+        this.failInitial = null
         resolve()
       }
       const fail = (msg: string) => {
         if (done) return
         done = true
+        this.failInitial = null
         reject(new Error(msg))
       }
+      this.failInitial = fail
       this.connect(ok, fail)
     })
+    // 防止在无人 await opened 时（如未连上即 close）触发 unhandledrejection；await this.opened 仍会正常 reject
+    this.opened.catch(() => {})
+  }
+
+  private clearTimers() {
+    if (this.connectTimer != null) {
+      clearTimeout(this.connectTimer)
+      this.connectTimer = null
+    }
+    if (this.reconnectTimer != null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
   }
 
   private connect(ok: () => void, fail: (msg: string) => void) {
     if (this.closed) return
+    this.clearTimers()
     const t0 = performance.now()
     log(this.name, 'connecting →', this.url)
 
@@ -61,27 +81,47 @@ export class RpcClient {
     this.ws = ws
     let opened = false
 
-    const timer = setTimeout(() => {
-      if (opened) return
+    this.connectTimer = setTimeout(() => {
+      if (this.ws !== ws || opened) return
+      this.connectTimer = null
       ws.close()
       fail(`连接 ${this.url} 超时`)
     }, CONNECT_TIMEOUT_MS)
 
     ws.onopen = () => {
+      if (this.ws !== ws || this.closed) {
+        ws.close()
+        return
+      }
       opened = true
-      clearTimeout(timer)
+      if (this.connectTimer != null) {
+        clearTimeout(this.connectTimer)
+        this.connectTimer = null
+      }
       log(this.name, `open in ${(performance.now() - t0).toFixed(0)}ms (flush ${this.outbox.length})`)
       ok()
       // 首次连接曾失败会让 opened 永久 reject,这里用已兑现的 Promise 覆盖,确保重连后 call 可用
       this.opened = Promise.resolve()
       // 重连后只重发仍在等待的请求,已超时/已结算的丢弃
-      for (const m of this.outbox) {
-        if (this.pending.has(m.id)) ws.send(m.payload)
-      }
+      const queued = this.outbox
       this.outbox = []
+      for (const m of queued) {
+        if (!this.pending.has(m.id)) continue
+        try {
+          ws.send(m.payload)
+        } catch (err) {
+          const p = this.pending.get(m.id)
+          if (p) {
+            this.pending.delete(m.id)
+            clearTimeout(p.timer)
+            p.reject(err instanceof Error ? err : new Error(String(err)))
+          }
+        }
+      }
     }
 
     ws.onmessage = e => {
+      if (this.ws !== ws) return
       const data = typeof e.data === 'string' ? e.data : String(e.data)
       let msg: { id?: string | number | null; result?: unknown; error?: { code?: number; message?: string } }
       try { msg = JSON.parse(data) } catch { return }
@@ -102,18 +142,37 @@ export class RpcClient {
     }
 
     ws.onclose = ev => {
-      clearTimeout(timer)
+      if (this.ws !== ws) return
+      if (this.connectTimer != null) {
+        clearTimeout(this.connectTimer)
+        this.connectTimer = null
+      }
       this.ws = null
       if (!opened) {
         warn(this.name, `close before open code=${ev.code}`)
         fail(`无法连接 ${this.url}`)
       } else {
         log(this.name, `close code=${ev.code} pending=${this.pending.size}`)
+        // 已发送但未收到响应的在途请求立刻失败，避免调用方白等 10-20s 超时
+        const queuedIds = new Set(this.outbox.map(m => m.id))
+        for (const [id, p] of [...this.pending.entries()]) {
+          if (queuedIds.has(id)) continue
+          this.pending.delete(id)
+          clearTimeout(p.timer)
+          p.reject(new Error(`${p.method} 连接断开`))
+        }
       }
-      if (!this.closed) setTimeout(() => this.connect(ok, fail), RECONNECT_DELAY_MS)
+      if (!this.closed) {
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null
+          this.connect(ok, fail)
+        }, RECONNECT_DELAY_MS)
+      }
     }
 
-    ws.onerror = () => warn(this.name, 'ws error')
+    ws.onerror = () => {
+      if (this.ws === ws) warn(this.name, 'ws error')
+    }
   }
 
   async call<T = unknown>(
@@ -121,7 +180,9 @@ export class RpcClient {
     params: Record<string, unknown> = {},
     timeout = CALL_TIMEOUT_MS,
   ): Promise<T> {
+    if (this.closed) throw new Error('connection closed')
     await this.opened
+    if (this.closed) throw new Error('connection closed')
     const id = nextId()
     const payload = JSON.stringify({
       jsonrpc: '2.0',
@@ -146,20 +207,32 @@ export class RpcClient {
         reject,
         timer,
       })
-      if (queued) this.outbox.push({ id, payload })
-      else this.ws!.send(payload)
+      if (queued) {
+        this.outbox.push({ id, payload })
+      } else {
+        try {
+          this.ws!.send(payload)
+        } catch (err) {
+          this.pending.delete(id)
+          clearTimeout(timer)
+          reject(err instanceof Error ? err : new Error(String(err)))
+        }
+      }
     })
   }
 
   close() {
     this.closed = true
+    this.clearTimers()
+    this.failInitial?.('connection closed')
     for (const p of this.pending.values()) {
       clearTimeout(p.timer)
       p.reject(new Error('connection closed'))
     }
     this.pending.clear()
     this.outbox = []
-    this.ws?.close()
+    const ws = this.ws
     this.ws = null
+    ws?.close()
   }
 }

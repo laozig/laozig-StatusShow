@@ -14,9 +14,10 @@ interface Props {
   nodes: Node[]
   onOpen?: (uuid: string) => void
   billing?: Map<string, BillingView>
+  showPrice?: boolean
 }
 
-export function NodeTable({ nodes, onOpen, billing }: Props) {
+export function NodeTable({ nodes, onOpen, billing, showPrice = true }: Props) {
   const hasBilling = !!billing && billing.size > 0
   return (
     <>
@@ -41,7 +42,7 @@ export function NodeTable({ nodes, onOpen, billing }: Props) {
               <TableHead className="hidden xl:table-cell text-right text-[11px] uppercase tracking-wider">读写</TableHead>
               <TableHead className="hidden xl:table-cell text-right text-[11px] uppercase tracking-wider">连接</TableHead>
               <TableHead className="hidden md:table-cell text-right text-[11px] uppercase tracking-wider">运行</TableHead>
-              <TableHead className="hidden md:table-cell text-right text-[11px] uppercase tracking-wider">月费</TableHead>
+              {showPrice && <TableHead className="hidden md:table-cell text-right text-[11px] uppercase tracking-wider">月费</TableHead>}
               <TableHead className="text-right text-[11px] uppercase tracking-wider">更新</TableHead>
             </TableRow>
           </TableHeader>
@@ -130,12 +131,14 @@ export function NodeTable({ nodes, onOpen, billing }: Props) {
                   <TableCell className="hidden md:table-cell text-right font-mono text-xs text-muted-foreground whitespace-nowrap">
                     {uptime(u.uptime)}
                   </TableCell>
-                  <TableCell className={cn(
-                    'hidden md:table-cell text-right font-mono text-xs whitespace-nowrap',
-                    monthly === '—' ? 'text-muted-foreground' : 'text-foreground',
-                  )}>
-                    {monthly}
-                  </TableCell>
+                  {showPrice && (
+                    <TableCell className={cn(
+                      'hidden md:table-cell text-right font-mono text-xs whitespace-nowrap',
+                      monthly === '—' ? 'text-muted-foreground' : 'text-foreground',
+                    )}>
+                      {monthly}
+                    </TableCell>
+                  )}
                   <TableCell className="text-right font-mono text-xs text-muted-foreground whitespace-nowrap">
                     {relativeAge(u.ts)}
                   </TableCell>
@@ -150,18 +153,18 @@ export function NodeTable({ nodes, onOpen, billing }: Props) {
       {/* 移动端:卡片堆叠 */}
       <div className="md:hidden space-y-2">
         {nodes.map(n => (
-          <MobileRow key={n.uuid} node={n} onOpen={onOpen} billing={billing?.get(n.uuid)} />
+          <MobileRow key={n.uuid} node={n} onOpen={onOpen} billing={billing?.get(n.uuid)} showPrice={showPrice} />
         ))}
       </div>
     </>
   )
 }
 
-function MobileRow({ node, onOpen, billing }: { node: Node; onOpen?: (uuid: string) => void; billing?: BillingView }) {
+function MobileRow({ node, onOpen, billing, showPrice = true }: { node: Node; onOpen?: (uuid: string) => void; billing?: BillingView; showPrice?: boolean }) {
   const u = deriveUsage(node)
   const logo = distroLogo(node)
   const m = node.meta
-  const monthly = m && m.price > 0
+  const monthly = showPrice && m && m.price > 0
     ? formatMoney((m.price / (m.priceCycle > 0 ? m.priceCycle : 30)) * 30, normalizeCurrency(m.priceUnit))
     : null
 

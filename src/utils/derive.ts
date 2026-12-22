@@ -2,16 +2,18 @@ import type { Node, Usage } from '../types'
 
 export function deriveUsage(node: Node): Usage {
   const d = node.dynamic
-  const memUsed = d?.used_memory ?? 0
-  const memTotal = d?.total_memory ?? 0
-  const diskTotal = d?.total_space ?? 0
-  const diskUsed = diskTotal && d?.available_space != null ? diskTotal - d.available_space : 0
+  const memUsed = typeof d?.used_memory === 'number' && d.used_memory >= 0 ? d.used_memory : 0
+  const memTotal = typeof d?.total_memory === 'number' && d.total_memory > 0 ? d.total_memory : 0
+  const diskTotal = typeof d?.total_space === 'number' && d.total_space > 0 ? d.total_space : 0
+  const diskUsed = diskTotal > 0 && typeof d?.available_space === 'number'
+    ? Math.max(0, diskTotal - d.available_space)
+    : 0
   return {
     cpu: d?.cpu_usage,
-    mem: memTotal ? (memUsed / memTotal) * 100 : undefined,
+    mem: memTotal > 0 && d?.used_memory != null ? (memUsed / memTotal) * 100 : undefined,
     memUsed,
     memTotal,
-    disk: diskTotal ? (diskUsed / diskTotal) * 100 : undefined,
+    disk: diskTotal > 0 && d?.available_space != null ? (diskUsed / diskTotal) * 100 : undefined,
     diskUsed,
     diskTotal,
     netIn: d?.receive_speed,
@@ -44,8 +46,8 @@ export function osLabel(node: Node) {
 
 const LOGO_BASE = `${import.meta.env.BASE_URL}linux-logo-icon/`
 
-const DISTROS = [
-  { file: 'archlinux.svg', match: ['arch'] },
+const DISTROS: { file: string; match: (string | RegExp)[] }[] = [
+  { file: 'archlinux.svg', match: ['archlinux', 'arch linux', /\barch\b/] },
   { file: 'manjaro.svg', match: ['manjaro'] },
   { file: 'kali.svg', match: ['kali'] },
   { file: 'ubuntu.svg', match: ['ubuntu'] },
@@ -58,9 +60,9 @@ const DISTROS = [
   { file: 'redhat.svg', match: ['red hat', 'redhat', 'rhel', 'almalinux'] },
   { file: 'centos.svg', match: ['centos'] },
   { file: 'gentoo.svg', match: ['gentoo'] },
-  { file: 'nixos.svg', match: ['nix'] },
+  { file: 'nixos.svg', match: ['nixos', /\bnix\b/] },
   { file: 'zorin.svg', match: ['zorin'] },
-  { file: 'freebsd.svg', match: ['freebsd', 'bsd'] },
+  { file: 'freebsd.svg', match: ['freebsd', /\bbsd\b/] },
   { file: 'windows.svg', match: ['windows', 'microsoft'] },
 ]
 
@@ -73,7 +75,9 @@ export function distroLogo(node: Node) {
     .trim()
   if (!hay) return ''
   for (const { file, match } of DISTROS) {
-    if (match.some(k => hay.includes(k))) return `${LOGO_BASE}${file}`
+    if (match.some(k => (typeof k === 'string' ? hay.includes(k) : k.test(hay)))) {
+      return `${LOGO_BASE}${file}`
+    }
   }
   return `${LOGO_BASE}linux.svg`
 }

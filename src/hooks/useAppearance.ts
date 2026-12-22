@@ -75,6 +75,11 @@ const LS = {
   ticker: 'nodeget.ticker',
 }
 
+const VALID_MODES = new Set<ThemeMode>(['light', 'dark', 'system'])
+const VALID_ACCENTS = new Set(ACCENTS.map(a => a.code))
+const VALID_CARDS = new Set(CARD_STYLES.map(c => c.code))
+const VALID_PRESETS = new Set(PRESETS.map(p => p.code))
+
 const BAKED: Appearance = { mode: 'dark', accent: 'violet', card: 'glass', preset: 'future', ticker: true }
 
 let configDefaults: Partial<Appearance> = {}
@@ -82,18 +87,22 @@ let overrides: Partial<Appearance> = readOverrides()
 
 function readOverrides(): Partial<Appearance> {
   if (typeof localStorage === 'undefined') return {}
-  const o: Partial<Appearance> = {}
-  const m = localStorage.getItem(LS.mode)
-  if (m === 'light' || m === 'dark' || m === 'system') o.mode = m
-  const a = localStorage.getItem(LS.accent)
-  if (a) o.accent = a
-  const c = localStorage.getItem(LS.card)
-  if (c) o.card = c
-  const p = localStorage.getItem(LS.preset)
-  if (p) o.preset = p
-  const tk = localStorage.getItem(LS.ticker)
-  if (tk === 'true' || tk === 'false') o.ticker = tk === 'true'
-  return o
+  try {
+    const o: Partial<Appearance> = {}
+    const m = localStorage.getItem(LS.mode)
+    if (m && VALID_MODES.has(m as ThemeMode)) o.mode = m as ThemeMode
+    const a = localStorage.getItem(LS.accent)
+    if (a && VALID_ACCENTS.has(a)) o.accent = a
+    const c = localStorage.getItem(LS.card)
+    if (c && VALID_CARDS.has(c)) o.card = c
+    const p = localStorage.getItem(LS.preset)
+    if (p && VALID_PRESETS.has(p)) o.preset = p
+    const tk = localStorage.getItem(LS.ticker)
+    if (tk === 'true' || tk === 'false') o.ticker = tk === 'true'
+    return o
+  } catch {
+    return {}
+  }
 }
 
 function compute(): Appearance {
@@ -200,12 +209,21 @@ export function resetAppearance() {
 /** 由 config.json 的用户偏好注入默认值;不会覆盖用户在页内显式选择的项 */
 export function setAppearanceDefaults(d: Partial<Appearance>) {
   let changed = false
-  for (const k of ['mode', 'accent', 'card', 'preset'] as const) {
-    const v = d[k]
-    if (v != null && v !== '' && configDefaults[k] !== v) {
-      configDefaults[k] = v as never
-      changed = true
-    }
+  if (d.mode && VALID_MODES.has(d.mode) && configDefaults.mode !== d.mode) {
+    configDefaults.mode = d.mode
+    changed = true
+  }
+  if (d.accent && VALID_ACCENTS.has(d.accent) && configDefaults.accent !== d.accent) {
+    configDefaults.accent = d.accent
+    changed = true
+  }
+  if (d.card && VALID_CARDS.has(d.card) && configDefaults.card !== d.card) {
+    configDefaults.card = d.card
+    changed = true
+  }
+  if (d.preset && VALID_PRESETS.has(d.preset) && configDefaults.preset !== d.preset) {
+    configDefaults.preset = d.preset
+    changed = true
   }
   if (changed) update()
 }

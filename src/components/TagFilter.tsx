@@ -40,7 +40,7 @@ function Chip({
         'px-3 py-1 text-xs rounded-full border transition-colors',
         selected
           ? 'bg-primary text-primary-foreground border-primary'
-          : 'bg-card text-foreground/80 border-border hover:bg-accent',
+          : 'bg-card text-foreground/80 border-border hover:bg-accent hover:text-accent-foreground',
       )}
     >
       {children}

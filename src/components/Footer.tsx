@@ -2,15 +2,18 @@ import { parseGitRepo } from "../utils/git"
 import { ExternalLink, FolderSync } from 'lucide-react'
 import { useLatestVersion } from '../hooks/useLatestVersion'
 
+const trimSlash = (s: string) => s.replace(/\/+$/, '')
+
 export function Footer({ text, repo, dist_page }: { text?: string, repo?: string, dist_page?: string }) {
   const { latest, outdated } = useLatestVersion(repo, dist_page)
 
   const git = repo ? parseGitRepo(repo) : null
+  const cleanRepo = repo ? trimSlash(repo).replace(/\.git$/, '') : undefined
 
   const laststDist = dist_page
-    ? `${dist_page}/NodeGet-StatusShow.zip?version=v${latest}`
-    : repo
-      ? `${repo}/releases`
+    ? `${trimSlash(dist_page)}/NodeGet-StatusShow.zip?version=v${latest}`
+    : cleanRepo
+      ? `${cleanRepo}/releases`
       : null
 
   return (
@@ -20,7 +23,7 @@ export function Footer({ text, repo, dist_page }: { text?: string, repo?: string
           {text || 'Powered by NodeGet'}
           {git && (
             <a
-              href={repo}
+              href={cleanRepo || repo}
               target="_blank"
               rel="noreferrer"
               className="ml-2 hover:text-primary transition-colors"

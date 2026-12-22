@@ -46,17 +46,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }
 
   const icons = {
-    success: <Wifi className="h-4 w-4 text-emerald-400" />,
-    error: <WifiOff className="h-4 w-4 text-red-400" />,
-    info: <Info className="h-4 w-4 text-blue-400" />,
-    warning: <AlertCircle className="h-4 w-4 text-amber-400" />,
+    success: <Wifi className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />,
+    error: <WifiOff className="h-4 w-4 text-red-600 dark:text-red-400" />,
+    info: <Info className="h-4 w-4 text-blue-600 dark:text-blue-400" />,
+    warning: <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />,
   }
 
   const bgColors = {
-    success: 'border-emerald-500/20 bg-emerald-500/5',
-    error: 'border-red-500/20 bg-red-500/5',
-    info: 'border-blue-500/20 bg-blue-500/5',
-    warning: 'border-amber-500/20 bg-amber-500/5',
+    success: 'border-emerald-500/30',
+    error: 'border-red-500/30',
+    info: 'border-blue-500/30',
+    warning: 'border-amber-500/30',
   }
 
   return (
@@ -67,7 +67,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             className={cn(
-              'card-glass rounded-lg px-3 py-2.5 flex items-start gap-2 animate-slide-up border',
+              'bg-popover/95 backdrop-blur-xl text-popover-foreground shadow-lg rounded-lg px-3 py-2.5 flex items-start gap-2 animate-slide-up border',
               bgColors[t.type],
             )}
           >

@@ -3,6 +3,12 @@ import { resolve, dirname, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
+const EXCLUDE_FILES = new Set([
+  'nodeget-theme-files.json',
+  'NodeGet-StatusShow.zip',
+  'config.real.json',
+])
+
 function scanDirFiles(dir, root) {
   const files = []
   const base = root || dir
@@ -11,7 +17,8 @@ function scanDirFiles(dir, root) {
     const fullPath = resolve(dir, name)
     const stat = statSync(fullPath)
     if (stat.isFile()) {
-      files.push(relative(base, fullPath).replace(/\\/g, '/')) // 保证路径分隔符统一
+      const rel = relative(base, fullPath).replace(/\\/g, '/') // 保证路径分隔符统一
+      if (!EXCLUDE_FILES.has(rel)) files.push(rel)
     } else if (stat.isDirectory()) {
       files.push(...scanDirFiles(fullPath, base))
     }

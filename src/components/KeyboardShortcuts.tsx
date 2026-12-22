@@ -7,22 +7,28 @@ interface Props {
   onView: (v: View) => void
   onThemePanel: () => void
   onBilling: () => void
+  modalOpen?: boolean
 }
 
 /**
- * 全局键盘快捷键。在输入框内不触发(除 Esc)。
+ * 全局键盘快捷键。在输入框内或弹层打开时不触发。
  *   /  或 ⌘/Ctrl+K → 聚焦搜索
  *   1 / 2 / 3       → 卡片 / 表格 / 地图
  *   t               → 主题外观面板
  *   b               → 费用统计
  *   Shift+D         → 切换明暗
  */
-export function useKeyboardShortcuts({ onSearch, onCycleTheme, onView, onThemePanel, onBilling }: Props) {
+export function useKeyboardShortcuts({ onSearch, onCycleTheme, onView, onThemePanel, onBilling, modalOpen = false }: Props) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey || modalOpen) return
       const t = e.target
-      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return
-      if (e.altKey) return
+      if (
+        t instanceof HTMLInputElement ||
+        t instanceof HTMLTextAreaElement ||
+        t instanceof HTMLSelectElement ||
+        (t instanceof HTMLElement && t.isContentEditable)
+      ) return
 
       // 搜索
       if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !e.ctrlKey && !e.metaKey)) {
@@ -43,7 +49,7 @@ export function useKeyboardShortcuts({ onSearch, onCycleTheme, onView, onThemePa
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [onSearch, onCycleTheme, onView, onThemePanel, onBilling])
+  }, [onSearch, onCycleTheme, onView, onThemePanel, onBilling, modalOpen])
 }
 
 export function KeyboardHint() {

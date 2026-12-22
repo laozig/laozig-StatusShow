@@ -41,29 +41,52 @@ const BillingPage = lazy(() =>
   import('./components/BillingPage').then(m => ({ default: m.BillingPage })),
 )
 import { deriveUsage, displayName } from './utils/derive'
-import type { Sort, View } from './types'
+import { toUSD } from './utils/currency'
+import type { Node, Sort, View } from './types'
 
 const DEFAULT_LOGO = `${import.meta.env.BASE_URL}logo.png`
 const VIEW_KEY = 'nodeget.view'
 const SORT_KEY = 'nodeget.sort'
+const VALID_SORTS = new Set<Sort>([
+  'default', 'name', 'region', 'cpu', 'mem', 'disk', 'netIn', 'netOut', 'uptime', 'price',
+])
 // 共享空数组：避免每次渲染对无解锁数据的节点新建 []，从而破坏 NodeCard 的 memo
 const NO_UNLOCKS: StreamUnlockView[] = []
 
 function initialView(): View {
-  const v = localStorage.getItem(VIEW_KEY)
-  if (v === 'table' || v === 'map') return v
+  try {
+    const v = localStorage.getItem(VIEW_KEY)
+    if (v === 'table' || v === 'map') return v
+  } catch { /* ignore */ }
   return 'cards'
 }
 
 function initialSort(): Sort {
-  return (localStorage.getItem(SORT_KEY) as Sort) || 'default'
+  try {
+    const v = localStorage.getItem(SORT_KEY) as Sort | null
+    if (v && VALID_SORTS.has(v)) return v
+  } catch { /* ignore */ }
+  return 'default'
 }
 
 function readHash() {
-  return decodeURIComponent(window.location.hash.slice(1)) || null
+  const raw = window.location.hash.slice(1)
+  if (!raw) return null
+  try {
+    return decodeURIComponent(raw) || null
+  } catch {
+    return raw
+  }
 }
 
 const num = (v?: number) => (Number.isFinite(v) ? (v as number) : -Infinity)
+
+function monthlyPriceUsd(n: Node): number {
+  const p = n.meta?.price
+  if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0) return -Infinity
+  const cycle = n.meta?.priceCycle && n.meta.priceCycle > 0 ? n.meta.priceCycle : 30
+  return (toUSD(p, n.meta?.priceUnit) / cycle) * 30
+}
 
 function toBool(v: unknown, fallback = true): boolean {
   if (typeof v === 'boolean') return v
@@ -88,7 +111,7 @@ function AppInner() {
   const [compareIds, setCompareIds] = useState<string[]>([])
   const [showBilling, setShowBilling] = useState(false)
   const [themeOpen, setThemeOpen] = useState(false)
-  const searchRef = useRef<HTMLInputElement>(null)
+  const searchFocusRef = useRef<(() => void) | null>(null)
 
   const appearance = useAppearance()
   const pins = usePins()
@@ -112,8 +135,8 @@ function AppInner() {
   }, [prefs?.accent_color, prefs?.card_style, prefs?.theme_preset])
 
   // Persistence
-  useEffect(() => { localStorage.setItem(VIEW_KEY, view) }, [view])
-  useEffect(() => { localStorage.setItem(SORT_KEY, sort) }, [sort])
+  useEffect(() => { try { localStorage.setItem(VIEW_KEY, view) } catch { /* ignore */ } }, [view])
+  useEffect(() => { try { localStorage.setItem(SORT_KEY, sort) } catch { /* ignore */ } }, [sort])
   useEffect(() => { saveDensity(density) }, [density])
 
   // 动态页面标题(站名)
@@ -141,9 +164,10 @@ function AppInner() {
 
   // Keyboard shortcuts
   const toggleSearch = useCallback(() => {
-    searchRef.current?.focus()
-    searchRef.current?.select()
+    searchFocusRef.current?.()
   }, [])
+
+  const selectedNode = selected ? nodes.get(selected) || null : null
 
   useKeyboardShortcuts({
     onSearch: toggleSearch,
@@ -151,6 +175,7 @@ function AppInner() {
     onView: setView,
     onThemePanel: () => setThemeOpen(true),
     onBilling: () => setShowBilling(true),
+    modalOpen: Boolean(selectedNode || showBilling || themeOpen),
   })
 
   // Auto-filter cleanup
@@ -216,7 +241,7 @@ function AppInner() {
       else if (sort === 'netIn') cmp = num(ub.netIn) - num(ua.netIn)
       else if (sort === 'netOut') cmp = num(ub.netOut) - num(ua.netOut)
       else if (sort === 'uptime') cmp = num(ub.uptime) - num(ua.uptime)
-      else if (sort === 'price') cmp = num(b.meta?.price) - num(a.meta?.price)
+      else if (sort === 'price') cmp = monthlyPriceUsd(b) - monthlyPriceUsd(a)
       else if (sort === 'region') {
         const ar = rank.get(a.meta?.region?.trim().toUpperCase() || '') ?? Infinity
         const br = rank.get(b.meta?.region?.trim().toUpperCase() || '') ?? Infinity
@@ -226,8 +251,6 @@ function AppInner() {
       return cmp || displayName(a).localeCompare(displayName(b))
     })
   }, [nodes, query, activeTag, activeRegion, sort, regions, pins])
-
-  const selectedNode = selected ? nodes.get(selected) || null : null
 
   // Compare toggle
   const toggleCompare = useCallback((uuid: string) => {
@@ -271,7 +294,7 @@ function AppInner() {
   return (
     <div className={`min-h-screen flex flex-col ${getDensityClass(density)}`} data-view={view}>
       <Background showParticles={showParticles} />
-      <NodeStatusWatcher nodes={nodes} />
+      <NodeStatusWatcher nodes={nodes} loading={loading} />
       {hasVisibleNodes && <SideRail nodes={nodes} />}
 
       {announcement && <Announcement text={announcement} />}
@@ -279,29 +302,29 @@ function AppInner() {
       {hasVisibleNodes && appearance.ticker && <LiveTicker nodes={nodes} />}
 
       <Navbar
-      siteName={config.user_preferences.site_name || 'laozig 探针'}
-      logo={logo}
-      query={query}
-      onQuery={setQuery}
-      view={view}
-      onView={setView}
-      sort={sort}
-      onSort={setSort}
-      density={density}
-      onDensityChange={setDensity}
-      compareMode={compareMode}
-      onCompareModeChange={() => { setCompareMode(m => !m); setCompareIds([]) }}
-      onBilling={() => setShowBilling(true)}
-      onTheme={() => setThemeOpen(true)}
-      searchRef={searchRef}
-    />
+        siteName={config.user_preferences.site_name || 'laozig 探针'}
+        logo={logo}
+        query={query}
+        onQuery={setQuery}
+        view={view}
+        onView={setView}
+        sort={sort}
+        onSort={setSort}
+        density={density}
+        onDensityChange={setDensity}
+        compareMode={compareMode}
+        onCompareModeChange={() => { setCompareMode(m => !m); setCompareIds([]) }}
+        onBilling={() => setShowBilling(true)}
+        onTheme={() => setThemeOpen(true)}
+        searchFocusRef={searchFocusRef}
+      />
 
       <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-6 py-3 sm:py-6 space-y-3 sm:space-y-4">
         {/* Global Status Bar */}
-        {hasVisibleNodes && <GlobalStatusBar nodes={nodes} />}
+        {showDashboard && hasVisibleNodes && <GlobalStatusBar nodes={nodes} />}
 
         {/* Network Gauge + Bandwidth Chart side by side */}
-        {hasVisibleNodes && (
+        {showDashboard && hasVisibleNodes && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <NetworkGauge nodes={nodes} />
             <BandwidthChart nodes={nodes} />
@@ -349,11 +372,13 @@ function AppInner() {
               <div key={n.uuid} className="animate-slide-up relative">
                 {compareMode && (
                   <button
-                    onClick={(e) => { e.preventDefault(); toggleCompare(n.uuid) }}
-                    className={`absolute top-2 right-2 z-10 w-5 h-5 rounded border-2 flex items-center justify-center text-[10px] transition-colors ${
+                    type="button"
+                    aria-label={compareIds.includes(n.uuid) ? '取消对比' : '加入对比'}
+                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleCompare(n.uuid) }}
+                    className={`absolute -top-2 -right-2 z-10 w-6 h-6 rounded-full border-2 shadow-sm flex items-center justify-center text-[11px] font-bold transition-colors ${
                       compareIds.includes(n.uuid)
                         ? 'bg-primary border-primary text-primary-foreground'
-                        : 'border-border bg-background/80 hover:border-primary/50'
+                        : 'border-border bg-background/95 hover:border-primary/60'
                     }`}
                   >
                     {compareIds.includes(n.uuid) ? '✓' : '+'}
@@ -373,7 +398,7 @@ function AppInner() {
         )}
 
         {/* Table View */}
-        {!empty && view === 'table' && <NodeTable nodes={list} onOpen={setSelected} billing={billing} />}
+        {!empty && view === 'table' && <NodeTable nodes={list} onOpen={setSelected} billing={billing} showPrice={showPrice} />}
 
         {/* Map View */}
         {!empty && view === 'map' && (

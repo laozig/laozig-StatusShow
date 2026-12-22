@@ -8,7 +8,11 @@ export function useUserConfig() {
   useEffect(() => {
     let alive = true
     if(!import.meta.env.DEV){
-      const rand = Date.now() + '-' + crypto.randomUUID().replaceAll(/-/g, "").slice(10)
+      const suffix =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replaceAll(/-/g, '').slice(10)
+          : Math.random().toString(36).slice(2)
+      const rand = `${Date.now()}-${suffix}`
       fetch('config.json?' + rand, { cache: 'no-cache' })
         .then(r => {
           if (!r.ok) throw new Error(`config.json ${r.status}`)

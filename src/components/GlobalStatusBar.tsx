@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
-import { Activity, Wifi, WifiOff, ArrowDown, ArrowUp, Zap } from 'lucide-react'
-import { bytes, pct } from '../utils/format'
+import { Activity, WifiOff, ArrowDown, ArrowUp, Zap } from 'lucide-react'
+import { bytes } from '../utils/format'
 import { deriveUsage } from '../utils/derive'
 import { cn } from '../utils/cn'
 import type { Node } from '../types'
@@ -13,30 +13,30 @@ export function GlobalStatusBar({ nodes }: Props) {
   const stats = useMemo(() => {
     let online = 0, offline = 0
     let netInSum = 0, netOutSum = 0
-    let cpuSum = 0, cpuCount = 0
 
     for (const n of nodes.values()) {
       if (n.meta?.hidden) continue
-      if (n.online) online++
-      else offline++
-
-      const u = deriveUsage(n)
-      netInSum += u.netIn || 0
-      netOutSum += u.netOut || 0
-      if (u.cpu != null) { cpuSum += u.cpu; cpuCount++ }
+      if (n.online) {
+        online++
+        const u = deriveUsage(n)
+        netInSum += u.netIn || 0
+        netOutSum += u.netOut || 0
+      } else {
+        offline++
+      }
     }
 
     const total = online + offline
     const health = total > 0 ? (online / total) * 100 : 0
 
-    return { online, offline, total, netInSum, netOutSum, health, cpuCount }
+    return { online, offline, total, netInSum, netOutSum, health }
   }, [nodes])
 
   const healthColor = stats.health >= 90
-    ? 'text-emerald-400'
+    ? 'text-emerald-600 dark:text-emerald-400'
     : stats.health >= 70
-      ? 'text-amber-400'
-      : 'text-red-400'
+      ? 'text-amber-600 dark:text-amber-400'
+      : 'text-red-600 dark:text-red-400'
 
   const healthBg = stats.health >= 90
     ? 'bg-emerald-500/10'
@@ -62,12 +62,12 @@ export function GlobalStatusBar({ nodes }: Props) {
 
       {/* Online/Offline */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        <span className="inline-flex items-center gap-1 text-emerald-400">
+        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
           <Activity className="h-3 w-3" />
           {stats.online}
         </span>
         <span className="text-muted-foreground">/</span>
-        <span className="inline-flex items-center gap-1 text-red-400">
+        <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400">
           <WifiOff className="h-3 w-3" />
           {stats.offline}
         </span>
@@ -77,11 +77,11 @@ export function GlobalStatusBar({ nodes }: Props) {
 
       {/* Network speed */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        <span className="inline-flex items-center gap-1 text-cyan-400">
+        <span className="inline-flex items-center gap-1 text-cyan-600 dark:text-cyan-400">
           <ArrowDown className="h-3 w-3" />
           {bytes(stats.netInSum)}/s
         </span>
-        <span className="inline-flex items-center gap-1 text-orange-400">
+        <span className="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400">
           <ArrowUp className="h-3 w-3" />
           {bytes(stats.netOutSum)}/s
         </span>

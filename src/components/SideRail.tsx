@@ -9,8 +9,11 @@ import type { Node } from '../types'
 function useClock() {
   const [t, setT] = useState(() => new Date())
   useEffect(() => {
-    let hidden = false
-    const onVisible = () => { hidden = document.visibilityState !== 'visible' }
+    let hidden = document.visibilityState !== 'visible'
+    const onVisible = () => {
+      hidden = document.visibilityState !== 'visible'
+      if (!hidden) setT(new Date())
+    }
     document.addEventListener('visibilitychange', onVisible)
     const id = setInterval(() => {
       if (hidden) return
@@ -39,9 +42,11 @@ export function SideRail({ nodes }: { nodes: Map<string, Node> }) {
     for (const n of nodes.values()) {
       if (n.meta?.hidden) continue
       total++
-      if (n.online) online++
-      const u = deriveUsage(n)
-      net += (u.netIn || 0) + (u.netOut || 0)
+      if (n.online) {
+        online++
+        const u = deriveUsage(n)
+        net += (u.netIn || 0) + (u.netOut || 0)
+      }
       const c = n.meta?.region?.trim().toUpperCase()
       if (c && /^[A-Z]{2}$/.test(c)) countries.add(c)
     }

@@ -1,11 +1,8 @@
-import { useState, useCallback } from 'react'
-import { GitCompareArrows, X, ChevronDown, ChevronUp } from 'lucide-react'
+import { GitCompareArrows, X } from 'lucide-react'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
-import { Card } from './ui/card'
 import { deriveUsage, displayName } from '../utils/derive'
 import { bytes, pct, uptime } from '../utils/format'
-import { loadColor, cn } from '../utils/cn'
 import type { Node } from '../types'
 
 interface Props {
@@ -16,28 +13,27 @@ interface Props {
 }
 
 export function NodeCompareBar({ nodes, selected, onToggle, onClear }: Props) {
-  if (selected.length === 0) return null
+  const valid = selected
+    .map(uuid => nodes.get(uuid))
+    .filter((n): n is Node => Boolean(n))
+  if (valid.length === 0) return null
 
   return (
     <div className="card-glass rounded-xl px-4 py-2.5 flex items-center gap-3 text-xs animate-slide-up">
       <GitCompareArrows className="h-3.5 w-3.5 text-primary shrink-0" />
       <span className="text-muted-foreground shrink-0">对比中</span>
       <div className="flex flex-wrap gap-1.5 flex-1">
-        {selected.map(uuid => {
-          const node = nodes.get(uuid)
-          if (!node) return null
-          return (
-            <Badge
-              key={uuid}
-              variant="secondary"
-              className="gap-1 cursor-pointer hover:bg-destructive/20 transition-colors"
-              onClick={() => onToggle(uuid)}
-            >
-              {displayName(node)}
-              <X className="h-2.5 w-2.5" />
-            </Badge>
-          )
-        })}
+        {valid.map(node => (
+          <Badge
+            key={node.uuid}
+            variant="secondary"
+            className="gap-1 cursor-pointer hover:bg-destructive/20 transition-colors"
+            onClick={() => onToggle(node.uuid)}
+          >
+            {displayName(node)}
+            <X className="h-2.5 w-2.5" />
+          </Badge>
+        ))}
       </div>
       <Button variant="ghost" size="sm" className="text-xs text-muted-foreground" onClick={onClear}>
         清除
@@ -63,9 +59,9 @@ export function ComparePanel({ nodes, uuids }: { nodes: Map<string, Node>; uuids
     { label: '状态', render: (d: typeof data[0]) => d.node.online ? '🟢 在线' : '🔴 离线' },
     { label: 'CPU', render: (d: typeof data[0]) => pct(d.usage.cpu) },
     { label: '内存', render: (d: typeof data[0]) => pct(d.usage.mem) },
-    { label: '内存用量', render: (d: typeof data[0]) => `${bytes(d.usage.memUsed)} / ${bytes(d.usage.memTotal)}` },
+    { label: '内存用量', render: (d: typeof data[0]) => d.usage.memTotal ? `${bytes(d.usage.memUsed)} / ${bytes(d.usage.memTotal)}` : '—' },
     { label: '磁盘', render: (d: typeof data[0]) => pct(d.usage.disk) },
-    { label: '磁盘用量', render: (d: typeof data[0]) => `${bytes(d.usage.diskUsed)} / ${bytes(d.usage.diskTotal)}` },
+    { label: '磁盘用量', render: (d: typeof data[0]) => d.usage.diskTotal ? `${bytes(d.usage.diskUsed)} / ${bytes(d.usage.diskTotal)}` : '—' },
     { label: '下行', render: (d: typeof data[0]) => `${bytes(d.usage.netIn || 0)}/s` },
     { label: '上行', render: (d: typeof data[0]) => `${bytes(d.usage.netOut || 0)}/s` },
     { label: '在线时长', render: (d: typeof data[0]) => uptime(d.usage.uptime) },
@@ -85,9 +81,9 @@ export function ComparePanel({ nodes, uuids }: { nodes: Map<string, Node>; uuids
         <table className="w-full text-xs">
           <thead>
             <tr className="border-b border-border/50">
-              <th className="px-4 py-2 text-left text-muted-foreground font-medium">指标</th>
+              <th className="px-4 py-2 text-left text-muted-foreground font-medium whitespace-nowrap">指标</th>
               {data.map(d => (
-                <th key={d.uuid} className="px-4 py-2 text-left font-medium">
+                <th key={d.uuid} className="px-4 py-2 text-left font-medium whitespace-nowrap">
                   {displayName(d.node)}
                 </th>
               ))}
@@ -96,9 +92,9 @@ export function ComparePanel({ nodes, uuids }: { nodes: Map<string, Node>; uuids
           <tbody>
             {fields.map(f => (
               <tr key={f.label} className="border-b border-border/30 last:border-0">
-                <td className="px-4 py-2 text-muted-foreground">{f.label}</td>
+                <td className="px-4 py-2 text-muted-foreground whitespace-nowrap">{f.label}</td>
                 {data.map(d => (
-                  <td key={d.uuid} className="px-4 py-2 font-mono">{f.render(d)}</td>
+                  <td key={d.uuid} className="px-4 py-2 font-mono whitespace-nowrap">{f.render(d)}</td>
                 ))}
               </tr>
             ))}

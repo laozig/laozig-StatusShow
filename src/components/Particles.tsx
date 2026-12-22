@@ -35,7 +35,7 @@ export function Particles({ enabled }: { enabled: boolean }) {
     if (!ctx) return
 
     const base = accentHue()
-    let hidden = false
+    let hidden = document.visibilityState !== 'visible'
 
     const initParticles = (w: number, h: number) => {
       // 上限封顶:大屏(4K)按面积会产出上千粒子,连线是 O(n²),必须设上限
@@ -61,14 +61,6 @@ export function Particles({ enabled }: { enabled: boolean }) {
       particlesRef.current = initParticles(canvas.width, canvas.height)
     }
     resize()
-    window.addEventListener('resize', resize)
-
-    // ⚡ 标签页隐藏时暂停 RAF（Firefox 后台不会自动停掉 RAF）
-    const onVisible = () => {
-      hidden = document.visibilityState !== 'visible'
-      if (!hidden && !animRef.current) animRef.current = requestAnimationFrame(draw)
-    }
-    document.addEventListener('visibilitychange', onVisible)
 
     const isDark = resolveMode(mode) === 'dark'
 
@@ -121,6 +113,14 @@ export function Particles({ enabled }: { enabled: boolean }) {
       animRef.current = requestAnimationFrame(draw)
     }
 
+    // ⚡ 标签页隐藏时暂停 RAF（Firefox 后台不会自动停掉 RAF）
+    const onVisible = () => {
+      hidden = document.visibilityState !== 'visible'
+      if (!hidden && !animRef.current) animRef.current = requestAnimationFrame(draw)
+    }
+
+    window.addEventListener('resize', resize)
+    document.addEventListener('visibilitychange', onVisible)
     draw()
 
     return () => {

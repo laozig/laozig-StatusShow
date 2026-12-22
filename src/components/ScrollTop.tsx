@@ -19,7 +19,7 @@ export function ScrollTop() {
       aria-label="回到顶部"
       title="回到顶部"
       className={cn(
-        'fixed bottom-5 left-5 z-40 h-10 w-10 rounded-full card-glass flex items-center justify-center text-primary shadow-lg transition-all duration-300 hover:scale-110 hover:text-primary',
+        'fixed bottom-5 left-5 z-40 h-10 w-10 rounded-full bg-popover/90 backdrop-blur-md border border-border/60 flex items-center justify-center text-primary shadow-lg transition-all duration-300 hover:scale-110 hover:text-primary',
         show ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none',
       )}
     >

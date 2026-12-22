@@ -4,36 +4,47 @@ import { useLatestVersion } from '../hooks/useLatestVersion'
 import { parseGitRepo } from '../utils/git'
 
 const DISMISS_KEY = 'nodeget.dismissedVersion'
-const trimSlash = (s: string) => s.replace(/\/$/, '')
+const trimSlash = (s: string) => s.replace(/\/+$/, '')
 
 /** 右下角浮动更新提示:发现比当前构建更新的版本时出现,可关闭(同版本不再打扰)。 */
 export function UpdateNotice({ repo, distPage }: { repo?: string; distPage?: string }) {
   const { current, latest, outdated } = useLatestVersion(repo, distPage)
-  const [dismissed, setDismissed] = useState<string | null>(() => localStorage.getItem(DISMISS_KEY))
+  const [dismissed, setDismissed] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(DISMISS_KEY)
+    } catch {
+      return null
+    }
+  })
 
   if (!outdated || !latest || dismissed === latest) return null
 
   const git = repo ? parseGitRepo(repo) : null
-  const changelogUrl = git ? `https://github.com/${git.user}/${git.repo}/commits/main` : repo
+  const cleanRepo = repo ? trimSlash(repo).replace(/\.git$/, '') : undefined
+  const changelogUrl = git
+    ? git.host === 'gitlab.com'
+      ? `https://gitlab.com/${git.user}/${git.repo}/-/commits/main`
+      : `https://github.com/${git.user}/${git.repo}/commits/main`
+    : cleanRepo
   // 主操作:跳到 NodeGet 主控重新拉取本主题的最新版(一键更新);无 dist_page 时回退到 zip / releases
   const dashUrl = distPage
     ? `https://dash.nodeget.com/#/dashboard/theme-management?add=${trimSlash(distPage)}`
     : null
   const zipUrl = distPage
     ? `${trimSlash(distPage)}/NodeGet-StatusShow.zip?version=v${latest}`
-    : repo
-      ? `${repo}/releases`
+    : cleanRepo
+      ? `${cleanRepo}/releases`
       : null
   const updateUrl = dashUrl || zipUrl
   const updateLabel = dashUrl ? '一键更新' : '下载新版'
 
   const close = () => {
-    localStorage.setItem(DISMISS_KEY, latest)
+    try { localStorage.setItem(DISMISS_KEY, latest) } catch { /* ignore */ }
     setDismissed(latest)
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 w-72 max-w-[calc(100vw-2.5rem)] card-glass rounded-2xl p-4 shadow-xl animate-slide-up">
+    <div className="fixed bottom-5 right-5 z-40 w-72 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-border/60 bg-popover/95 text-popover-foreground backdrop-blur-xl p-4 shadow-xl animate-slide-up">
       <button
         onClick={close}
         aria-label="忽略此版本"

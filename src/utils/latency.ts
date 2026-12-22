@@ -21,7 +21,7 @@ function normalizeTs(ts: number) {
 
 function pickValue(row: TaskQueryResult, type: LatencyType): number | null {
   const v = row.task_event_result?.[type]
-  return row.success && typeof v === 'number' ? v : null
+  return row.success && typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null
 }
 
 function seriesNames(rows: TaskQueryResult[]) {
@@ -62,8 +62,9 @@ export function buildLatencyChart(rows: TaskQueryResult[], type: LatencyType) {
     }
     const val = pickValue(r, type)
     pt[name] = val
-    // 只有 row 存在且 success=false 才是真实丢包
+    // 只有 row 存在且 success=false 才是真实丢包;同时间戳后续成功覆盖时需清除丢包标记
     if (val === null) lossPoints.add(`${t}-${name}`)
+    else lossPoints.delete(`${t}-${name}`)
   }
 
   const data = [...byTs.values()].sort((a, b) => a.t - b.t)

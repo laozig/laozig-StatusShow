@@ -9,7 +9,7 @@ export function buildConfig() {
     const finalConfig = {
         user_preferences:{
             ...defaultConfig.user_preferences,
-            ...(envConfig.site_tokens.length ? envConfig.user_preferences : {})
+            ...(envConfig.user_preferences || {})
         },
         site_tokens:envConfig.site_tokens.length ? envConfig.site_tokens : defaultConfig.site_tokens
     }

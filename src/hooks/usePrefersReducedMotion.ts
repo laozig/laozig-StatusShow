@@ -7,10 +7,15 @@ export function usePrefersReducedMotion(): boolean {
       !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
   )
   useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
     const on = () => setReduced(mq.matches)
-    mq.addEventListener('change', on)
-    return () => mq.removeEventListener('change', on)
+    if (mq.addEventListener) {
+      mq.addEventListener('change', on)
+      return () => mq.removeEventListener('change', on)
+    }
+    mq.addListener?.(on)
+    return () => mq.removeListener?.(on)
   }, [])
   return reduced
 }

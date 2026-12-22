@@ -77,11 +77,11 @@ export function streamUnlockToneClass(status: string, message?: string | null) {
   const s = (status || '').toLowerCase()
   // 绿：解锁 / 有会员
   if (s === 'yes' || s === 'success') {
-    return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+    return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
   }
   // 黄：受限但能连——无会员(送中)/google.cn/Netflix 仅自制剧
   if (s === 'noprem' || s === 'cn' || s === 'org' || s === 'partial') {
-    return 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+    return 'border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300'
   }
   // 灰：失败 / 连不上 / 无结果（红色不再使用）
   return 'border-border bg-muted text-muted-foreground'
@@ -154,6 +154,8 @@ function normalizePayload(
       if (!message) message = '无 Premium'
     } else if (status === 'cn') {
       if (!message) message = '送中 (google.cn)'
+    } else if (status === 'no') {
+      if (!message) message = '不支持'
     } else if (status === 'bad') {
       if (!message) message = '失败'
     } else {
@@ -165,6 +167,8 @@ function normalizePayload(
       if (!message) message = '完整解锁'
     } else if (status === 'org') {
       if (!message) message = '仅自制剧'
+    } else if (status === 'no') {
+      if (!message) message = '未解锁'
     } else if (status === 'bad') {
       if (!message) message = '失败'
     } else {
@@ -292,21 +296,36 @@ async function queryLatestByUuid(
   return latestByUuid(rows)
 }
 
-async function loadFromTaskQuery(tokens: TokenWithBase[], next: Map<string, StreamUnlockView[]>) {
-  if (!tokens.length) return
+async function loadFromTaskQuery(
+  tokens: TokenWithBase[],
+  perBase: Map<string, Map<string, StreamUnlockView[]>>,
+  onPool?: (pool: BackendPool | null) => void,
+): Promise<boolean> {
+  if (!tokens.length) return false
 
   const pool = new BackendPool(tokens)
+  onPool?.(pool)
   const since = Date.now() - QUERY_LOOKBACK_MS
+  let updated = false
 
   try {
-    await Promise.all(
-      pool.entries.map(async entry => {
-        const [yt4Rows, nf4Rows, yt6Rows, nf6Rows] = await Promise.all([
+    await Promise.allSettled(
+      pool.entries.map(async (entry, idx) => {
+        const base = tokens[idx]?.__base
+        const results = await Promise.allSettled([
           queryLatestByUuid(entry.client, 'YouTube IPv4', since),
           queryLatestByUuid(entry.client, 'Netflix IPv4', since),
           queryLatestByUuid(entry.client, 'YouTube IPv6', since),
           queryLatestByUuid(entry.client, 'Netflix IPv6', since),
         ])
+
+        const okCount = results.filter(r => r.status === 'fulfilled').length
+        if (!okCount) return
+
+        const yt4Rows = results[0].status === 'fulfilled' ? results[0].value : new Map<string, TaskQueryResult>()
+        const nf4Rows = results[1].status === 'fulfilled' ? results[1].value : new Map<string, TaskQueryResult>()
+        const yt6Rows = results[2].status === 'fulfilled' ? results[2].value : new Map<string, TaskQueryResult>()
+        const nf6Rows = results[3].status === 'fulfilled' ? results[3].value : new Map<string, TaskQueryResult>()
 
         const uuids = new Set<string>([
           ...yt4Rows.keys(),
@@ -315,6 +334,7 @@ async function loadFromTaskQuery(tokens: TokenWithBase[], next: Map<string, Stre
           ...nf6Rows.keys(),
         ])
 
+        const baseMap = new Map<string, StreamUnlockView[]>()
         for (const uuid of uuids) {
           const views: StreamUnlockView[] = []
           const yt4 = yt4Rows.get(uuid)
@@ -342,13 +362,24 @@ async function loadFromTaskQuery(tokens: TokenWithBase[], next: Map<string, Stre
             if (view) views.push(view)
           }
 
-          if (views.length) mergeViews(next, uuid, views)
+          if (views.length) mergeViews(baseMap, uuid, views)
+        }
+
+        if (base && baseMap.size) {
+          const prev = perBase.get(base)
+          const merged = prev ? new Map(prev) : new Map<string, StreamUnlockView[]>()
+          for (const [uuid, views] of baseMap) mergeViews(merged, uuid, views)
+          perBase.set(base, merged)
+          updated = true
         }
       }),
     )
   } finally {
+    onPool?.(null)
     pool.close()
   }
+
+  return updated
 }
 
 export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamUnlockView[]> {
@@ -371,37 +402,76 @@ export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamU
     }
 
     let stopped = false
+    let loading = false
+    let lastLoadAt = 0
+    let activePool: BackendPool | null = null
+    const perBase = new Map<string, Map<string, StreamUnlockView[]>>()
+
     const load = async () => {
-      const next = new Map<string, StreamUnlockView[]>()
+      if (stopped || loading || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
+      loading = true
+      lastLoadAt = Date.now()
       const fallbackBases = new Set<string>()
+      let updated = false
 
-      await Promise.all(
-        [...bases].map(async base => {
-          try {
-            const ok = await loadFromRoute(base, next)
-            if (!ok) fallbackBases.add(base)
-          } catch {
-            fallbackBases.add(base)
-          }
-        }),
-      )
-
-      const fallbackTokens = tokens.filter(token => fallbackBases.has(token.__base))
       try {
-        await loadFromTaskQuery(fallbackTokens, next)
-      } catch {
-        // task_query fallback 失败时保留已有 route 数据
-      }
+        await Promise.all(
+          [...bases].map(async base => {
+            try {
+              const baseMap = new Map<string, StreamUnlockView[]>()
+              const ok = await loadFromRoute(base, baseMap)
+              if (!ok) {
+                fallbackBases.add(base)
+              } else {
+                perBase.set(base, baseMap)
+                updated = true
+              }
+            } catch {
+              fallbackBases.add(base)
+            }
+          }),
+        )
 
-      for (const [uuid, views] of next) next.set(uuid, filterDeadIpv6(views))
-      if (!stopped && next.size) setMap(next)
+        if (stopped) return
+
+        const fallbackTokens = tokens.filter(token => fallbackBases.has(token.__base))
+        if (fallbackTokens.length) {
+          try {
+            const fbUpdated = await loadFromTaskQuery(fallbackTokens, perBase, p => { activePool = p })
+            if (fbUpdated) updated = true
+          } catch {
+            // task_query fallback 失败时保留已有 route/缓存数据
+          }
+        }
+
+        if (!stopped && updated) {
+          const next = new Map<string, StreamUnlockView[]>()
+          for (const baseMap of perBase.values()) {
+            for (const [uuid, views] of baseMap) mergeViews(next, uuid, views)
+          }
+          for (const [uuid, views] of next) next.set(uuid, filterDeadIpv6(views))
+          setMap(next)
+        }
+      } finally {
+        loading = false
+      }
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastLoadAt >= 10_000) {
+        load()
+      }
     }
 
     load()
     const timer = setInterval(load, INTERVAL_MS)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      activePool?.close()
+      activePool = null
     }
   }, [config])
 
