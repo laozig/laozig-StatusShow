@@ -441,6 +441,8 @@ interface LatencyBlockProps {
 
 const ms = (v: number) => `${v.toFixed(1)} ms`
 const slug = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, '_')
+const LATENCY_STATS_GRID =
+  'sm:grid sm:items-center sm:grid-cols-[minmax(0,1fr)_96px_52px_72px_48px_44px] sm:gap-2 md:grid-cols-[minmax(0,1fr)_160px_56px_76px_52px_48px] md:gap-3 lg:grid-cols-[minmax(240px,1fr)_220px_64px_80px_56px_56px]'
 
 /** 二分定位离 label 时间最近的一次采样 */
 function nearestSample(
@@ -857,15 +859,24 @@ function LatencyBlock({ title, type, pool, source, uuid, colorMap, onSeries, hid
 
       {stats.length > 0 && (
         <div className="mt-3 border-t pt-3">
-          <div className="grid items-center px-2 pb-1 text-[11px] text-muted-foreground grid-cols-[minmax(180px,1fr)_160px_64px_80px_56px_56px] sm:grid-cols-[minmax(240px,1fr)_220px_64px_80px_56px_56px] gap-3">
+          {/* 移动端表头 */}
+          <div className="flex sm:hidden items-center justify-between gap-2 px-2 pb-1 text-[11px] text-muted-foreground">
             <span>来源</span>
-            <span className="hidden sm:block text-center">趋势</span>
+            <span className="flex items-center gap-2 shrink-0">
+              <span className="w-10 text-center">质量</span>
+              <span className="min-w-[68px] text-right">平均</span>
+            </span>
+          </div>
+          {/* 平板/桌面端表头 */}
+          <div className={cn('hidden px-2 pb-1 text-[11px] text-muted-foreground', LATENCY_STATS_GRID)}>
+            <span>来源</span>
+            <span className="text-center">趋势</span>
             <span className="text-center">质量</span>
             <span className="text-right">平均</span>
             <span className="text-right">抖动</span>
             <span className="text-right">丢包</span>
           </div>
-          <div className="space-y-0.5">
+          <div className="space-y-1 sm:space-y-0.5">
             {stats.map(s => (
               <LatencyStatsRow
                 key={s.name}
@@ -944,7 +955,7 @@ function LatencyTooltip({ active, label, samples, series, tolerance, hovered }: 
 
 function MiniSpark({ values, color }: { values: (number | null)[]; color: string }) {
   const pts = values.filter((v): v is number => v != null)
-  if (pts.length < 2) return <div className="h-5 w-full min-w-[160px]" />
+  if (pts.length < 2) return <div className="h-5 w-full" />
   const min = Math.min(...pts)
   const max = Math.max(...pts)
   const range = max - min || 1
@@ -960,8 +971,8 @@ function MiniSpark({ values, color }: { values: (number | null)[]; color: string
     coords.push(`${x.toFixed(1)},${y.toFixed(1)}`)
   })
   return (
-    <svg width="100%" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" height={h} className="overflow-visible w-full min-w-[160px]">
-      <polyline points={coords.join(' ')} fill="none" stroke={color} strokeWidth={1.25} strokeLinejoin="round" strokeLinecap="round" opacity={0.85} />
+    <svg width="100%" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" height={h} className="overflow-visible w-full">
+      <polyline points={coords.join(' ')} fill="none" stroke={color} strokeWidth={1.25} vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" opacity={0.85} />
     </svg>
   )
 }
@@ -992,35 +1003,72 @@ function LatencyStatsRow({
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
       className={cn(
-        'grid items-center px-2 py-1.5 rounded-md text-xs cursor-pointer select-none transition-all hover:bg-muted/60 grid-cols-[minmax(180px,1fr)_160px_64px_80px_56px_56px] sm:grid-cols-[minmax(240px,1fr)_220px_64px_80px_56px_56px] gap-3',
+        'px-2 py-2 sm:py-1.5 rounded-md text-xs cursor-pointer select-none transition-all hover:bg-muted/60',
+        LATENCY_STATS_GRID,
         hidden && 'opacity-35',
         dimmed && 'opacity-35',
         hovered && 'bg-muted/70 ring-1 ring-border',
       )}
     >
-      <span className="flex items-center gap-2 min-w-0">
+      {/* 移动端 (< sm): 紧凑双行布局，避免多列挤压和横向溢出 */}
+      <div className="sm:hidden flex flex-col gap-0.5 min-w-0">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <span className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="inline-block w-2.5 h-2.5 rounded-full shrink-0" style={{ background: color }} />
+            <span className="truncate" title={name}>{name}</span>
+          </span>
+          <span className="flex items-center gap-2 shrink-0">
+            <span className="w-10 text-center">
+              {q.tier >= 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap" style={{ background: `${q.color}1f`, color: q.color }}>
+                  {q.label}
+                </span>
+              )}
+            </span>
+            <span className="min-w-[68px] text-right tabular-nums font-mono whitespace-nowrap" style={{ color: q.tier >= 0 ? q.color : undefined }}>
+              {avg != null ? ms(avg) : '—'}
+            </span>
+          </span>
+        </div>
+        <div className="flex items-center gap-3 pl-[18px] text-[11px] text-muted-foreground">
+          <span className="tabular-nums font-mono">
+            抖动 {jitter != null ? `${jitter.toFixed(0)}ms` : '—'}
+          </span>
+          <span
+            className={cn(
+              'tabular-nums font-mono',
+              lossRate >= 5 && 'text-rose-500 font-medium',
+            )}
+          >
+            丢包 {lossRate.toFixed(0)}%
+          </span>
+        </div>
+      </div>
+
+      {/* 平板/桌面端 (>= sm): 6 列响应式网格 */}
+      <span className="hidden sm:flex items-center gap-2 min-w-0">
         <span className="inline-block w-2.5 h-2.5 rounded-full shrink-0" style={{ background: color }} />
-        <span className="truncate">{name}</span>
+        <span className="truncate" title={name}>{name}</span>
       </span>
       <span className="hidden sm:flex justify-center overflow-hidden">
         <MiniSpark values={spark} color={color} />
       </span>
-      <span className="text-center">
+      <span className="hidden sm:block text-center">
         {q.tier >= 0 && (
-          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium" style={{ background: `${q.color}1f`, color: q.color }}>
+          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap" style={{ background: `${q.color}1f`, color: q.color }}>
             {q.label}
           </span>
         )}
       </span>
-      <span className="text-right tabular-nums font-mono" style={{ color: q.tier >= 0 ? q.color : undefined }}>
+      <span className="hidden sm:block text-right tabular-nums font-mono whitespace-nowrap" style={{ color: q.tier >= 0 ? q.color : undefined }}>
         {avg != null ? ms(avg) : '—'}
       </span>
-      <span className="text-right tabular-nums font-mono text-muted-foreground">
+      <span className="hidden sm:block text-right tabular-nums font-mono text-muted-foreground whitespace-nowrap">
         {jitter != null ? `${jitter.toFixed(0)}ms` : '—'}
       </span>
       <span
         className={cn(
-          'text-right tabular-nums font-mono',
+          'hidden sm:block text-right tabular-nums font-mono whitespace-nowrap',
           lossRate >= 5 ? 'text-rose-500 font-medium' : 'text-muted-foreground',
         )}
       >
