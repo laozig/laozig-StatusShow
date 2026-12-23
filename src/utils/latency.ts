@@ -90,6 +90,9 @@ export interface LatencyStats {
   name: string
   color: string
   avg: number | null
+  min: number | null
+  p95: number | null
+  max: number | null
   jitter: number | null
   lossRate: number
 }
@@ -119,15 +122,21 @@ export function computeLatencyStats(rows: TaskQueryResult[], type: LatencyType, 
 
     const color = seriesColor(i, isLight)
     const lossRate = entries.length ? ((entries.length - vals.length) / entries.length) * 100 : 0
-    if (!vals.length) return { name, color, avg: null, jitter: null, lossRate }
+    if (!vals.length) {
+      return { name, color, avg: null, min: null, p95: null, max: null, jitter: null, lossRate }
+    }
 
     const avg = vals.reduce((s, v) => s + v, 0) / vals.length
     const jitter =
       vals.length >= 2
         ? vals.slice(1).reduce((s, v, idx) => s + Math.abs(v - vals[idx]), 0) / (vals.length - 1)
         : null
+    const sorted = [...vals].sort((a, b) => a - b)
+    const min = sorted[0]
+    const max = sorted[sorted.length - 1]
+    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]
 
-    return { name, color, avg, jitter, lossRate }
+    return { name, color, avg, min, p95, max, jitter, lossRate }
   })
 
   return stats.sort((a, b) => {

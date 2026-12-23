@@ -684,7 +684,16 @@ const LatencyBlock = memo(function LatencyBlock({
 }: LatencyBlockProps) {
   const uid = useId().replace(/:/g, '')
   const lossKey = `nodeget-loss-lines-${type}`
-  const [rangeIdx, setRangeIdx] = useState(1) // 默认 1 小时,各图独立
+  const rangeKey = `nodeget-latency-range-${type}`
+  const [rangeIdx, setRangeIdx] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(rangeKey))
+      if (Number.isInteger(saved) && saved >= 0 && saved < LATENCY_RANGES.length) return saved
+    } catch {
+      // ignore storage failure
+    }
+    return 1 // 默认 1 小时,各图独立
+  })
   const [showLossLines, setShowLossLines] = useState(() => {
     try {
       return localStorage.getItem(lossKey) !== '0'
@@ -723,6 +732,8 @@ const LatencyBlock = memo(function LatencyBlock({
 
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
   const [fullScale, setFullScale] = useState(false)
+  const [zoomRange, setZoomRange] = useState<[number, number] | null>(null)
+  const [dragSel, setDragSel] = useState<{ startX: number; curX: number } | null>(null)
   const [hoveredSeries, setHoveredSeries] = useState<string | null>(null)
   const [nearSeries, setNearSeries] = useState<string | null>(null)
   const [hoverPos, setHoverPos] = useState<{ t: number; x: number; y: number } | null>(null)
@@ -749,14 +760,27 @@ const LatencyBlock = memo(function LatencyBlock({
     return () => ro.disconnect()
   }, [hiddenBlock])
 
-  // 切换节点时重置来源隐藏/悬停状态
+  // 切换节点时重置来源隐藏/悬停/缩放状态
   useEffect(() => {
     setHidden(new Set())
     setFullScale(false)
+    setZoomRange(null)
+    setDragSel(null)
     setHoveredSeries(null)
     setNearSeries(null)
     setHoverPos(null)
   }, [uuid])
+
+  // 切换时间范围时重置缩放并持久化
+  useEffect(() => {
+    setZoomRange(null)
+    setDragSel(null)
+    try {
+      localStorage.setItem(rangeKey, String(rangeIdx))
+    } catch {
+      // ignore storage failure
+    }
+  }, [rangeKey, rangeIdx])
 
   // 若悬停的是已隐藏来源,不参与 Y 轴聚焦,避免把 Y 轴压缩到空域 20ms
   const activeHover = hoveredSeries && !hidden.has(hoveredSeries) ? hoveredSeries : null
@@ -770,9 +794,13 @@ const LatencyBlock = memo(function LatencyBlock({
     [visibleSeries, activeHover],
   )
   const single = focusedSeries.length === 1
+  const viewData = useMemo(
+    () => (zoomRange ? data.filter(pt => pt.t >= zoomRange[0] && pt.t <= zoomRange[1]) : data),
+    [data, zoomRange],
+  )
   const yd = useMemo(
-    () => latencyYDomain(data, focusedSeries.map(s => s.name), type),
-    [data, focusedSeries, type],
+    () => latencyYDomain(viewData, focusedSeries.map(s => s.name), type),
+    [viewData, focusedSeries, type],
   )
   const yScale = useMemo(() => {
     const targetMax =
@@ -872,8 +900,10 @@ const LatencyBlock = memo(function LatencyBlock({
   const PAD_B = 26
   const plotW = Math.max(1, boxSize.w - PAD_L - PAD_R)
   const plotH = Math.max(1, boxSize.h - PAD_T - PAD_B)
-  const tMin = data.length ? data[0].t : 0
-  const tMax = data.length > 1 ? Math.max(data[data.length - 1].t, tMin + 1) : tMin + 1
+  const fullTMin = data.length ? data[0].t : 0
+  const fullTMax = data.length > 1 ? Math.max(data[data.length - 1].t, fullTMin + 1) : fullTMin + 1
+  const tMin = zoomRange ? zoomRange[0] : fullTMin
+  const tMax = zoomRange ? Math.max(zoomRange[1], zoomRange[0] + 1) : fullTMax
   const tSpan = tMax - tMin
   const xOf = useCallback((t: number) => PAD_L + ((t - tMin) / tSpan) * plotW, [tMin, tSpan, plotW])
   const yOf = useCallback((v: number) => PAD_T + (1 - Math.max(0, Math.min(v, effectiveCap)) / effectiveCap) * plotH, [effectiveCap, plotH])
@@ -985,17 +1015,66 @@ const LatencyBlock = memo(function LatencyBlock({
     [data.length, tMin, tSpan, effectiveCap, visibleSeries, seriesSamples, tolerance],
   )
 
-  const handleSvgMouseMove = useCallback(
+  const handleSvgMouseDown = useCallback(
     (e: React.MouseEvent<SVGSVGElement>) => {
-      pickAtClient(e.clientX, e.clientY)
+      if (e.button !== 0 || data.length < 2) return
+      const el = chartBoxRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const rx = Math.max(PAD_L, Math.min(PAD_L + plotW, e.clientX - rect.left))
+      setDragSel({ startX: rx, curX: rx })
+      setHoverPos(null)
     },
-    [pickAtClient],
+    [data.length, plotW],
   )
 
+  const handleSvgMouseMove = useCallback(
+    (e: React.MouseEvent<SVGSVGElement>) => {
+      if (dragSel) {
+        const el = chartBoxRef.current
+        if (!el) return
+        const rect = el.getBoundingClientRect()
+        const rx = Math.max(PAD_L, Math.min(PAD_L + plotW, e.clientX - rect.left))
+        setDragSel(prev => (prev ? { ...prev, curX: rx } : null))
+        return
+      }
+      pickAtClient(e.clientX, e.clientY)
+    },
+    [dragSel, plotW, pickAtClient],
+  )
+
+  const commitDragZoom = useCallback(() => {
+    setDragSel(prev => {
+      if (!prev) return null
+      const x1 = Math.min(prev.startX, prev.curX)
+      const x2 = Math.max(prev.startX, prev.curX)
+      if (x2 - x1 >= 10 && plotW > 0) {
+        const t1 = tMin + ((x1 - PAD_L) / plotW) * tSpan
+        const t2 = tMin + ((x2 - PAD_L) / plotW) * tSpan
+        if (t2 - t1 >= 10_000) {
+          setZoomRange([t1, t2])
+        }
+      }
+      return null
+    })
+  }, [plotW, tMin, tSpan])
+
+  useEffect(() => {
+    if (!dragSel) return
+    const onUp = () => commitDragZoom()
+    window.addEventListener('mouseup', onUp)
+    return () => window.removeEventListener('mouseup', onUp)
+  }, [dragSel, commitDragZoom])
+
+  const handleSvgDoubleClick = useCallback(() => {
+    if (zoomRange) setZoomRange(null)
+  }, [zoomRange])
+
   const handleSvgMouseLeave = useCallback(() => {
+    if (dragSel) return
     setNearSeries(null)
     setHoverPos(null)
-  }, [])
+  }, [dragSel])
 
   // 触屏: 容器上绑原生 touch(仅水平滑动时 preventDefault,避免劫持移动端纵向滚动)
   const pickRef = useRef(pickAtClient)
@@ -1349,6 +1428,16 @@ const LatencyBlock = memo(function LatencyBlock({
           )}
         </div>
         <div className="flex items-center gap-2">
+          {zoomRange && (
+            <button
+              type="button"
+              onClick={() => setZoomRange(null)}
+              className="px-2 py-1 rounded-md text-[11px] sm:text-[10px] font-medium border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title="恢复完整时间范围（也可双击图表）"
+            >
+              重置缩放
+            </button>
+          )}
           <button
             type="button"
             aria-pressed={showLossLines}
@@ -1395,13 +1484,31 @@ const LatencyBlock = memo(function LatencyBlock({
             width={boxSize.w}
             height={boxSize.h}
             viewBox={`0 0 ${boxSize.w} ${boxSize.h}`}
-            className="block h-full w-full select-none overflow-visible"
+            className="block h-full w-full select-none overflow-visible cursor-crosshair"
+            onMouseDown={handleSvgMouseDown}
             onMouseMove={handleSvgMouseMove}
+            onMouseUp={commitDragZoom}
+            onDoubleClick={handleSvgDoubleClick}
             onMouseLeave={handleSvgMouseLeave}
             role="img"
-            aria-label={`${title} 延迟趋势图`}
+            aria-label={`${title} 延迟趋势图（可拖拽框选放大，双击重置）`}
           >
             {staticSvgLayer}
+
+            {/* 拖拽框选缩放区域 */}
+            {dragSel && Math.abs(dragSel.curX - dragSel.startX) >= 4 && (
+              <rect
+                x={Math.min(dragSel.startX, dragSel.curX)}
+                y={PAD_T}
+                width={Math.abs(dragSel.curX - dragSel.startX)}
+                height={plotH}
+                fill="hsl(var(--primary))"
+                fillOpacity={0.14}
+                stroke="hsl(var(--primary))"
+                strokeOpacity={0.6}
+                strokeWidth={1}
+              />
+            )}
 
             {/* 悬停竖线与高亮点(动态层,仅随 hoverPos 更新) */}
             {hoverPos && (
@@ -1666,8 +1773,12 @@ const LatencyStatsRow = memo(function LatencyStatsRow({
   onSolo: (name: string) => void
   onHover: (name: string, hover: boolean) => void
 }) {
-  const { name, color, avg, jitter, lossRate } = stat
+  const { name, color, avg, min, p95, max, jitter, lossRate } = stat
   const q = latencyQuality(avg, isLight)
+  const quantileTitle =
+    min != null && p95 != null && max != null
+      ? `最小 ${min.toFixed(1)}ms · P95 ${p95.toFixed(1)}ms · 最大 ${max.toFixed(1)}ms`
+      : undefined
 
   return (
     <div
@@ -1717,6 +1828,11 @@ const LatencyStatsRow = memo(function LatencyStatsRow({
           </span>
         </div>
         <div className="flex items-center gap-3 pl-[18px] text-[11px] text-muted-foreground">
+          {p95 != null && (
+            <span className="tabular-nums font-mono">
+              P95 {p95.toFixed(0)}ms
+            </span>
+          )}
           <span className="tabular-nums font-mono">
             抖动 {jitter != null ? `${jitter.toFixed(0)}ms` : '—'}
           </span>
@@ -1746,7 +1862,11 @@ const LatencyStatsRow = memo(function LatencyStatsRow({
           </span>
         )}
       </span>
-      <span className="hidden sm:block text-right tabular-nums font-mono whitespace-nowrap" style={{ color: q.tier >= 0 ? q.color : undefined }}>
+      <span
+        className="hidden sm:block text-right tabular-nums font-mono whitespace-nowrap"
+        style={{ color: q.tier >= 0 ? q.color : undefined }}
+        title={quantileTitle}
+      >
         {avg != null ? ms(avg) : '—'}
       </span>
       <span className="hidden sm:block text-right tabular-nums font-mono text-muted-foreground whitespace-nowrap">

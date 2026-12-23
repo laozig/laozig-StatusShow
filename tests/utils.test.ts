@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { remainingDays, remainingValue, cycleProgress, hasCost } from '../src/utils/cost.ts'
 import { normalizeCurrency, convert, formatMoney } from '../src/utils/currency.ts'
-import { buildMonotonePath, formatLatencyAxisTime, latencyQuality, latencyYDomain, niceYTicks, seriesColor } from '../src/utils/latency.ts'
+import { buildMonotonePath, computeLatencyStats, formatLatencyAxisTime, latencyQuality, latencyYDomain, niceYTicks, seriesColor } from '../src/utils/latency.ts'
 import { computeFleetStats } from '../src/utils/fleet.ts'
 import type { Node, NodeMeta } from '../src/types.ts'
 
@@ -138,6 +138,22 @@ test('latency: niceYTicks and formatLatencyAxisTime produce clean scales and cro
   assert.equal(formatLatencyAxisTime(t1, span24h), '12-22 23:30')
   assert.equal(formatLatencyAxisTime(t2, span24h, t1), '12-23 00:30')
   assert.equal(formatLatencyAxisTime(t3, span24h, t2), '03:30')
+
+  const stats = computeLatencyStats(
+    [
+      { timestamp: 1000, cron_source: 's1', success: true, task_event_result: { ping: 10 } },
+      { timestamp: 2000, cron_source: 's1', success: true, task_event_result: { ping: 20 } },
+      { timestamp: 3000, cron_source: 's1', success: true, task_event_result: { ping: 30 } },
+      { timestamp: 4000, cron_source: 's1', success: true, task_event_result: { ping: 100 } },
+      { timestamp: 5000, cron_source: 's1', success: false, task_event_result: {} },
+    ] as any,
+    'ping',
+  )
+  assert.equal(stats.length, 1)
+  assert.equal(stats[0].min, 10)
+  assert.equal(stats[0].max, 100)
+  assert.equal(stats[0].p95, 100)
+  assert.equal(stats[0].lossRate, 20)
 })
 
 test('fleet: computeFleetStats aggregates online, hidden, countries, and expiry', () => {
