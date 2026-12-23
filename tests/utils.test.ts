@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { remainingDays, remainingValue, cycleProgress, hasCost } from '../src/utils/cost.ts'
 import { normalizeCurrency, convert, formatMoney } from '../src/utils/currency.ts'
-import { latencyQuality, latencyYDomain, seriesColor } from '../src/utils/latency.ts'
+import { buildMonotonePath, latencyQuality, latencyYDomain, seriesColor } from '../src/utils/latency.ts'
 import { computeFleetStats } from '../src/utils/fleet.ts'
 import type { Node, NodeMeta } from '../src/types.ts'
 
@@ -99,8 +99,24 @@ test('latency: quality tiers, adaptive Y domain, and deterministic series colors
   assert.equal(yd.outliers, 1)
   assert.equal(yd.max, 5000)
 
-  assert.equal(seriesColor('电信', 0), seriesColor('电信', 0))
-  assert.notEqual(seriesColor('电信', 0), seriesColor('联通', 1))
+  assert.equal(seriesColor(0), seriesColor(0))
+  assert.notEqual(seriesColor(0), seriesColor(1))
+})
+
+test('latency: buildMonotonePath handles empty, 1pt, 2pt, and monotone-X cubic segments', () => {
+  assert.equal(buildMonotonePath([]), '')
+  assert.equal(buildMonotonePath([{ x: 10, y: 20 }]), 'M10.0,20.0')
+  assert.equal(buildMonotonePath([{ x: 0, y: 10 }, { x: 10, y: 30 }]), 'M0.0,10.0L10.0,30.0')
+
+  const multi = buildMonotonePath([
+    { x: 0, y: 100 },
+    { x: 10, y: 50 },
+    { x: 20, y: 50 },
+    { x: 30, y: 10 },
+  ])
+  assert.ok(multi.startsWith('M0.0,100.0C'))
+  assert.ok(!multi.includes('NaN'))
+  assert.ok(multi.endsWith('30.0,10.0'))
 })
 
 test('fleet: computeFleetStats aggregates online, hidden, countries, and expiry', () => {

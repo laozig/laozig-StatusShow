@@ -16,6 +16,7 @@ import { useEscapeHandler } from '../utils/modalStack'
 import { useAppearance } from '../hooks/useAppearance'
 import {
   buildLatencyChart,
+  buildMonotonePath,
   computeLatencyStats,
   latencyQuality,
   latencyYDomain,
@@ -622,6 +623,21 @@ const ms = (v: number) => `${v.toFixed(1)} ms`
 const LATENCY_STATS_GRID =
   'sm:grid sm:items-center sm:grid-cols-[minmax(0,1fr)_96px_52px_72px_48px_44px] sm:gap-2 md:grid-cols-[minmax(0,1fr)_160px_56px_76px_52px_48px] md:gap-3 lg:grid-cols-[minmax(240px,1fr)_220px_64px_80px_56px_56px]'
 
+/** 二分定位离 label 时间最近的时间戳 */
+function nearestTs(arr: number[] | undefined, label: number): number | null {
+  if (!arr || !arr.length) return null
+  let lo = 0
+  let hi = arr.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (arr[mid] < label) lo = mid + 1
+    else hi = mid
+  }
+  let best = arr[lo]
+  if (lo > 0 && Math.abs(arr[lo - 1] - label) < Math.abs(best - label)) best = arr[lo - 1]
+  return best
+}
+
 /** 二分定位离 label 时间最近的一次采样 */
 function nearestSample(
   arr: { t: number; v: number }[] | undefined,
@@ -704,6 +720,7 @@ const LatencyBlock = memo(function LatencyBlock({
   }, [series, uid])
 
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
+  const [fullScale, setFullScale] = useState(false)
   const [hoveredSeries, setHoveredSeries] = useState<string | null>(null)
   const [nearSeries, setNearSeries] = useState<string | null>(null)
   const [hoverPos, setHoverPos] = useState<{ t: number; x: number; y: number } | null>(null)
@@ -733,6 +750,7 @@ const LatencyBlock = memo(function LatencyBlock({
   // 切换节点时重置来源隐藏/悬停状态
   useEffect(() => {
     setHidden(new Set())
+    setFullScale(false)
     setHoveredSeries(null)
     setNearSeries(null)
     setHoverPos(null)
@@ -754,33 +772,46 @@ const LatencyBlock = memo(function LatencyBlock({
     () => latencyYDomain(data, focusedSeries.map(s => s.name), type),
     [data, focusedSeries, type],
   )
+  const effectiveCap = useMemo(() => {
+    if (!fullScale || yd.max == null || yd.max <= yd.cap) return yd.cap
+    const step = yd.max > 1000 ? 100 : yd.max > 200 ? 50 : 25
+    return Math.ceil((yd.max * 1.05) / step) * step
+  }, [fullScale, yd.cap, yd.max])
 
-  // 显示值: 超出自适应上限的离群点封顶,连在顶边(不破坏曲线连续性)
+  // 显示值: 超出当前量程上限的离群点封顶,连在顶边(并在顶边绘制溢出三角标记)
   const displayData = useMemo(() => {
     const names = series.map(s => s.name)
     return data.map(pt => {
       const next: ChartPoint = { t: pt.t }
       for (const n of names) {
         const v = pt[n]
-        next[n] = typeof v === 'number' ? Math.min(v, yd.cap) : v
+        next[n] = typeof v === 'number' ? Math.min(v, effectiveCap) : v
       }
       return next
     })
-  }, [data, series, yd.cap])
+  }, [data, series, effectiveCap])
 
   // 各来源采样在不同毫秒戳上报,几乎从不落在同一个 t;
-  // 为 tooltip 预建每来源升序序列,hover 时二分取"该时刻最近一次采样",从而一次性展示全部来源
-  const seriesSamples = useMemo(() => {
-    const m = new Map<string, { t: number; v: number }[]>()
-    for (const s of series) m.set(s.name, [])
+  // 为 tooltip 预建每来源升序序列(含丢包时间戳),hover 时二分取"该时刻最近一次事件"
+  const { seriesSamples, seriesLosses } = useMemo(() => {
+    const samples = new Map<string, { t: number; v: number }[]>()
+    const losses = new Map<string, number[]>()
+    for (const s of series) {
+      samples.set(s.name, [])
+      losses.set(s.name, [])
+    }
     for (const pt of data) {
       for (const s of series) {
         const v = pt[s.name]
-        if (typeof v === 'number') m.get(s.name)!.push({ t: pt.t, v })
+        if (typeof v === 'number') {
+          samples.get(s.name)!.push({ t: pt.t, v })
+        } else if (lossPoints.has(`${pt.t}-${s.name}`)) {
+          losses.get(s.name)!.push(pt.t)
+        }
       }
     }
-    return m
-  }, [data, series])
+    return { seriesSamples: samples, seriesLosses: losses }
+  }, [data, series, lossPoints])
 
   // tooltip 与最近线拾取容差: 约单来源平均采样间隔的 2.5 倍
   const tolerance = useMemo(() => {
@@ -839,44 +870,77 @@ const LatencyBlock = memo(function LatencyBlock({
   const tMax = data.length > 1 ? Math.max(data[data.length - 1].t, tMin + 1) : tMin + 1
   const tSpan = tMax - tMin
   const xOf = useCallback((t: number) => PAD_L + ((t - tMin) / tSpan) * plotW, [tMin, tSpan, plotW])
-  const yOf = useCallback((v: number) => PAD_T + (1 - Math.max(0, Math.min(v, yd.cap)) / yd.cap) * plotH, [yd.cap, plotH])
+  const yOf = useCallback((v: number) => PAD_T + (1 - Math.max(0, Math.min(v, effectiveCap)) / effectiveCap) * plotH, [effectiveCap, plotH])
 
-  // 预计算每个可见来源的 SVG 折线与面积路径
+  // 预计算每个可见来源的 SVG 分段曲线(断档自动断线 + Fritsch-Carlson Monotone-X)、孤立点与顶边溢出标记
   const seriesPaths = useMemo(() => {
-    const m = new Map<string, { line: string; area: string }>()
+    const m = new Map<
+      string,
+      { line: string; area: string; isolated: { x: number; y: number }[]; outliers: { x: number }[] }
+    >()
     const baseY = PAD_T + plotH
+    const gapThreshold = Math.max(tolerance * 1.2, 90_000)
+
     for (const s of visibleSeries) {
-      const pts: { x: number; y: number }[] = []
-      for (const pt of displayData) {
-        const v = pt[s.name]
-        if (typeof v === 'number') {
-          pts.push({ x: xOf(pt.t), y: yOf(v) })
+      const segments: { x: number; y: number }[][] = []
+      const outliers: { x: number }[] = []
+      let curSeg: { x: number; y: number }[] = []
+      let prevT: number | null = null
+      let lastOutlierX = -Infinity
+
+      for (let i = 0; i < data.length; i++) {
+        const rawV = data[i][s.name]
+        const dispV = displayData[i]?.[s.name]
+        if (typeof rawV === 'number' && typeof dispV === 'number') {
+          const t = data[i].t
+          const x = xOf(t)
+          const y = yOf(dispV)
+          if (prevT != null && t - prevT > gapThreshold && curSeg.length > 0) {
+            segments.push(curSeg)
+            curSeg = []
+          }
+          curSeg.push({ x, y })
+          prevT = t
+          if (rawV > effectiveCap && x - lastOutlierX >= 6) {
+            outliers.push({ x })
+            lastOutlierX = x
+          }
         }
       }
-      if (!pts.length) continue
-      let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`
-      if (pts.length === 2) {
-        d += `L${pts[1].x.toFixed(1)},${pts[1].y.toFixed(1)}`
-      } else if (pts.length > 2) {
-        // Monotone-X 平滑三次贝塞尔曲线(与 Recharts type="monotoneX" 视觉一致)
-        for (let i = 0; i < pts.length - 1; i++) {
-          const p0 = pts[i]
-          const p1 = pts[i + 1]
-          const midX = (p0.x + p1.x) / 2
-          d += `C${midX.toFixed(1)},${p0.y.toFixed(1)} ${midX.toFixed(1)},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`
+      if (curSeg.length > 0) segments.push(curSeg)
+      if (!segments.length) continue
+
+      const lineParts: string[] = []
+      const areaParts: string[] = []
+      const isolated: { x: number; y: number }[] = []
+
+      for (const seg of segments) {
+        if (seg.length === 1) {
+          isolated.push(seg[0])
+          continue
         }
+        const segPath = buildMonotonePath(seg)
+        lineParts.push(segPath)
+        areaParts.push(
+          `${segPath}L${seg[seg.length - 1].x.toFixed(1)},${baseY.toFixed(1)}L${seg[0].x.toFixed(1)},${baseY.toFixed(1)}Z`,
+        )
       }
-      const area = `${d}L${pts[pts.length - 1].x.toFixed(1)},${baseY.toFixed(1)}L${pts[0].x.toFixed(1)},${baseY.toFixed(1)}Z`
-      m.set(s.name, { line: d, area })
+
+      m.set(s.name, {
+        line: lineParts.join(' '),
+        area: areaParts.join(' '),
+        isolated,
+        outliers,
+      })
     }
     return m
-  }, [visibleSeries, displayData, xOf, yOf, plotH])
+  }, [visibleSeries, data, displayData, xOf, yOf, plotH, tolerance, effectiveCap])
 
   // X/Y 轴刻度
   const yTicks = useMemo(() => {
-    const step = yd.cap / 4
+    const step = effectiveCap / 4
     return [0, 1, 2, 3, 4].map(i => Math.round(step * i))
-  }, [yd.cap])
+  }, [effectiveCap])
 
   const xTicks = useMemo(() => {
     if (data.length < 2) return data.length === 1 ? [data[0].t] : []
@@ -901,13 +965,13 @@ const LatencyBlock = memo(function LatencyBlock({
       if (pw <= 0 || ph <= 0) return
       const frac = Math.max(0, Math.min(1, (rx - PAD_L) / pw))
       const t = tMin + frac * tSpan
-      const my = yd.cap * (1 - (ry - PAD_T) / ph)
+      const my = effectiveCap * (1 - (ry - PAD_T) / ph)
       let best: string | null = null
       let bestD = Infinity
       for (const s of visibleSeries) {
         const near = nearestSample(seriesSamples.get(s.name), t)
         if (!near || Math.abs(near.t - t) > tolerance) continue
-        const visVal = Math.min(near.v, yd.cap)
+        const visVal = Math.min(near.v, effectiveCap)
         const d = Math.abs(visVal - my)
         if (d < bestD) {
           bestD = d
@@ -917,7 +981,7 @@ const LatencyBlock = memo(function LatencyBlock({
       setNearSeries(prev => (prev === best ? prev : best))
       setHoverPos({ t, x: PAD_L + frac * pw, y: Math.max(PAD_T, Math.min(PAD_T + ph, ry)) })
     },
-    [data.length, tMin, tSpan, yd.cap, visibleSeries, seriesSamples, tolerance],
+    [data.length, tMin, tSpan, effectiveCap, visibleSeries, seriesSamples, tolerance],
   )
 
   const handleSvgMouseMove = useCallback(
@@ -1005,8 +1069,8 @@ const LatencyBlock = memo(function LatencyBlock({
   const q = latencyQuality(headline, isLight)
   const avgForRef = singleSeries ? (stats.find(s => s.name === singleSeries.name)?.avg ?? null) : null
   const lastT = singleLastPt?.t ?? null
-  const chartHeadline = headline != null ? Math.min(headline, yd.cap) : headline
-  const chartAvgForRef = avgForRef != null ? Math.min(avgForRef, yd.cap) : avgForRef
+  const chartHeadline = headline != null ? Math.min(headline, effectiveCap) : headline
+  const chartAvgForRef = avgForRef != null ? Math.min(avgForRef, effectiveCap) : avgForRef
 
   useEffect(() => {
     try {
@@ -1183,26 +1247,52 @@ const LatencyBlock = memo(function LatencyBlock({
                 </g>
               )}
 
-              {/* 丢包标记:顶部细红线 */}
+              {/* 丢包标记:非聚焦时用顶部短刻度+淡竖线降噪,聚焦时全高高亮 */}
               {lossLineItems.map(item => {
                 const isActive = item.seriesName === active
                 const dimmed = !!active && !isActive
                 const lx = xOf(item.t)
+                if (isActive) {
+                  return (
+                    <line
+                      key={item.key}
+                      x1={lx}
+                      x2={lx}
+                      y1={PAD_T}
+                      y2={PAD_T + plotH}
+                      stroke="#ef4444"
+                      strokeOpacity={0.75}
+                      strokeWidth={1.5}
+                    />
+                  )
+                }
                 return (
-                  <line
-                    key={item.key}
-                    x1={lx}
-                    x2={lx}
-                    y1={PAD_T}
-                    y2={PAD_T + plotH}
-                    stroke="#ef4444"
-                    strokeOpacity={dimmed ? 0.07 : isActive ? 0.75 : 0.5}
-                    strokeWidth={dimmed ? 0.6 : isActive ? 1.5 : 1.25}
-                  />
+                  <g key={item.key}>
+                    <line
+                      x1={lx}
+                      x2={lx}
+                      y1={PAD_T}
+                      y2={PAD_T + plotH}
+                      stroke="#ef4444"
+                      strokeOpacity={dimmed ? 0.04 : 0.14}
+                      strokeWidth={dimmed ? 0.6 : 1}
+                    />
+                    {!dimmed && (
+                      <line
+                        x1={lx}
+                        x2={lx}
+                        y1={PAD_T}
+                        y2={PAD_T + 10}
+                        stroke="#ef4444"
+                        strokeOpacity={0.75}
+                        strokeWidth={1.5}
+                      />
+                    )}
+                  </g>
                 )
               })}
 
-              {/* 延迟曲线与聚焦面积填充 */}
+              {/* 延迟曲线、孤立点、顶边溢出标记与聚焦面积填充 */}
               {sortedVisibleSeries.map(s => {
                 const paths = seriesPaths.get(s.name)
                 if (!paths) return null
@@ -1214,16 +1304,36 @@ const LatencyBlock = memo(function LatencyBlock({
                 const gid = seriesGradId.get(s.name) ?? `lat-${uid}`
                 return (
                   <g key={s.name}>
-                    {filled && <path d={paths.area} fill={`url(#${gid})`} />}
-                    <path
-                      d={paths.line}
-                      fill="none"
-                      stroke={s.color}
-                      strokeOpacity={dimmed ? 0.1 : 1}
-                      strokeWidth={width}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
+                    {filled && paths.area && <path d={paths.area} fill={`url(#${gid})`} />}
+                    {paths.line && (
+                      <path
+                        d={paths.line}
+                        fill="none"
+                        stroke={s.color}
+                        strokeOpacity={dimmed ? 0.1 : 1}
+                        strokeWidth={width}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    )}
+                    {paths.isolated.map((pt, idx) => (
+                      <circle
+                        key={`iso-${s.name}-${idx}`}
+                        cx={pt.x}
+                        cy={pt.y}
+                        r={isActive ? 3.5 : 2.5}
+                        fill={s.color}
+                        fillOpacity={dimmed ? 0.15 : 0.95}
+                      />
+                    ))}
+                    {paths.outliers.map((pt, idx) => (
+                      <polygon
+                        key={`out-${s.name}-${idx}`}
+                        points={`${pt.x.toFixed(1)},${(PAD_T + 1).toFixed(1)} ${(pt.x - 3).toFixed(1)},${(PAD_T + 6.5).toFixed(1)} ${(pt.x + 3).toFixed(1)},${(PAD_T + 6.5).toFixed(1)}`}
+                        fill={s.color}
+                        fillOpacity={dimmed ? 0.12 : 0.9}
+                      />
+                    ))}
                   </g>
                 )
               })}
@@ -1290,6 +1400,7 @@ const LatencyBlock = memo(function LatencyBlock({
               active
               label={hoverPos.t}
               samples={seriesSamples}
+              losses={seriesLosses}
               series={visibleSeries}
               tolerance={tolerance}
               hovered={active}
@@ -1309,9 +1420,16 @@ const LatencyBlock = memo(function LatencyBlock({
           </div>
         )}
         {!empty && yd.outliers > 0 && (
-          <div className="pointer-events-none absolute left-12 top-1 max-w-[48%] truncate rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-mono text-rose-600 dark:text-rose-400">
-            {yd.outliers} 次超时/离群 &gt; {yd.cap}ms · 峰值 {yd.max?.toFixed(0)}ms
-          </div>
+          <button
+            type="button"
+            onClick={() => setFullScale(v => !v)}
+            title={fullScale ? '切回自适应量程' : '展开完整量程查看峰值'}
+            className="absolute left-12 top-1 z-10 max-w-[48%] truncate rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-mono text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 transition-colors cursor-pointer"
+          >
+            {fullScale
+              ? `完整量程 (峰值 ${yd.max?.toFixed(0)}ms) · 返回自适应`
+              : `${yd.outliers} 次离群 > ${yd.cap}ms · 峰值 ${yd.max?.toFixed(0)}ms · 展开`}
+          </button>
         )}
         {!empty && loading && (
           <div className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
@@ -1360,30 +1478,39 @@ const LatencyBlock = memo(function LatencyBlock({
 
 const EMPTY_SPARK: (number | null)[] = []
 
-function LatencyTooltip({ active, label, samples, series, tolerance, hovered, isLight }: {
+function LatencyTooltip({ active, label, samples, losses, series, tolerance, hovered, isLight }: {
   active?: boolean
   label?: number
   samples: Map<string, { t: number; v: number }[]>
+  losses: Map<string, number[]>
   series: ChartSeries[]
   tolerance: number
   hovered: string | null
   isLight: boolean
 }) {
   if (!active || label == null) return null
-  // 对每个来源二分定位"离 hover 时刻最近的一次采样",一次性展示全部来源
-  const rows: { name: string; color: string; value: number; near: boolean }[] = []
+  // 对每个来源二分定位"离 hover 时刻最近的一次事件"(有效采样或丢包)
+  const rows: { name: string; color: string; value: number | null; near: boolean; loss: boolean }[] = []
   for (const s of series) {
     const near = nearestSample(samples.get(s.name), label)
-    if (!near) continue
-    const dist = Math.abs(near.t - label)
-    if (dist <= tolerance) rows.push({ name: s.name, color: s.color, value: near.v, near: dist > 2000 })
+    const nearLoss = nearestTs(losses.get(s.name), label)
+    const sampleDist = near ? Math.abs(near.t - label) : Infinity
+    const lossDist = nearLoss != null ? Math.abs(nearLoss - label) : Infinity
+
+    if (lossDist <= tolerance && lossDist <= sampleDist) {
+      rows.push({ name: s.name, color: s.color, value: null, near: lossDist > 2000, loss: true })
+    } else if (near && sampleDist <= tolerance) {
+      rows.push({ name: s.name, color: s.color, value: near.v, near: sampleDist > 2000, loss: false })
+    }
   }
   if (!rows.length) return null
-  // 当前高亮来源置顶,其余按延迟升序
+  // 当前高亮来源置顶,其余按延迟升序(丢包排最后)
   rows.sort((a, b) => {
     if (a.name === hovered && b.name !== hovered) return -1
     if (b.name === hovered && a.name !== hovered) return 1
-    return a.value - b.value
+    const av = a.value ?? Infinity
+    const bv = b.value ?? Infinity
+    return av - bv
   })
 
   return (
@@ -1407,9 +1534,15 @@ function LatencyTooltip({ active, label, samples, series, tolerance, hovered, is
             >
               <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: p.color }} />
               <span className="truncate max-w-[140px]">{p.name}</span>
-              <span className="ml-auto font-mono tabular-nums" style={{ color: q.color }}>
-                {p.value.toFixed(1)}ms{p.near ? '~' : ''}
-              </span>
+              {p.loss ? (
+                <span className="ml-auto font-mono tabular-nums text-rose-600 dark:text-rose-400 font-medium">
+                  丢包{p.near ? '~' : ''}
+                </span>
+              ) : (
+                <span className="ml-auto font-mono tabular-nums" style={{ color: q.color }}>
+                  {p.value!.toFixed(1)}ms{p.near ? '~' : ''}
+                </span>
+              )}
             </div>
           )
         })}

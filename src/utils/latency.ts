@@ -209,3 +209,66 @@ export function latencyQuality(ms: number | null | undefined, isLight = false): 
   if (ms <= 250) return { label: '较差', tier: 3, color: isLight ? '#c2410c' : '#f97316', className: 'text-orange-600 dark:text-orange-400' }
   return { label: '很差', tier: 4, color: isLight ? '#e11d48' : '#f43f5e', className: 'text-rose-600 dark:text-rose-400' }
 }
+
+/**
+ * Fritsch-Carlson Monotone-X 三次贝塞尔路径生成：
+ * 保证曲线单调不超调、无水平切线台阶伪影，与 Recharts monotoneX 数学等价。
+ */
+export function buildMonotonePath(pts: { x: number; y: number }[]): string {
+  const n = pts.length
+  if (n === 0) return ''
+  if (n === 1) return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`
+  if (n === 2) {
+    return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}L${pts[1].x.toFixed(1)},${pts[1].y.toFixed(1)}`
+  }
+
+  const dx = new Array<number>(n - 1)
+  const slope = new Array<number>(n - 1)
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = pts[i + 1].x - pts[i].x
+    slope[i] = dx[i] > 1e-6 ? (pts[i + 1].y - pts[i].y) / dx[i] : 0
+  }
+
+  const m = new Array<number>(n)
+  m[0] = slope[0]
+  m[n - 1] = slope[n - 2]
+  for (let i = 1; i < n - 1; i++) {
+    if (slope[i - 1] * slope[i] <= 0) {
+      m[i] = 0
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1]
+      const w2 = dx[i] + 2 * dx[i - 1]
+      m[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i])
+    }
+  }
+
+  // Fritsch-Carlson 单调性约束
+  for (let i = 0; i < n - 1; i++) {
+    if (Math.abs(slope[i]) < 1e-9) {
+      m[i] = 0
+      m[i + 1] = 0
+    } else {
+      const a = m[i] / slope[i]
+      const b = m[i + 1] / slope[i]
+      const s = a * a + b * b
+      if (s > 9) {
+        const tau = 3 / Math.sqrt(s)
+        m[i] = tau * a * slope[i]
+        m[i + 1] = tau * b * slope[i]
+      }
+    }
+  }
+
+  let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = pts[i]
+    const p1 = pts[i + 1]
+    const h = dx[i] / 3
+    const cp1x = p0.x + h
+    const cp1y = p0.y + m[i] * h
+    const cp2x = p1.x - h
+    const cp2y = p1.y - m[i + 1] * h
+    d += `C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`
+  }
+  return d
+}
