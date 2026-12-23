@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { remainingDays, remainingValue, cycleProgress, hasCost } from '../src/utils/cost.ts'
 import { normalizeCurrency, convert, formatMoney } from '../src/utils/currency.ts'
-import { buildMonotonePath, latencyQuality, latencyYDomain, seriesColor } from '../src/utils/latency.ts'
+import { buildMonotonePath, formatLatencyAxisTime, latencyQuality, latencyYDomain, niceYTicks, seriesColor } from '../src/utils/latency.ts'
 import { computeFleetStats } from '../src/utils/fleet.ts'
 import type { Node, NodeMeta } from '../src/types.ts'
 
@@ -117,6 +117,27 @@ test('latency: buildMonotonePath handles empty, 1pt, 2pt, and monotone-X cubic s
   assert.ok(multi.startsWith('M0.0,100.0C'))
   assert.ok(!multi.includes('NaN'))
   assert.ok(multi.endsWith('30.0,10.0'))
+})
+
+test('latency: niceYTicks and formatLatencyAxisTime produce clean scales and cross-day labels', () => {
+  const s1 = niceYTicks(75, 4)
+  assert.equal(s1.top, 80)
+  assert.deepEqual(s1.ticks, [0, 20, 40, 60, 80])
+
+  const s2 = niceYTicks(180, 4)
+  assert.equal(s2.top, 200)
+  assert.deepEqual(s2.ticks, [0, 50, 100, 150, 200])
+
+  const t1 = new Date(2026, 11, 22, 23, 30).getTime()
+  const t2 = new Date(2026, 11, 23, 0, 30).getTime()
+  const t3 = new Date(2026, 11, 23, 3, 30).getTime()
+  const span24h = 24 * 60 * 60 * 1000
+  const span1h = 60 * 60 * 1000
+
+  assert.equal(formatLatencyAxisTime(t1, span1h), '23:30')
+  assert.equal(formatLatencyAxisTime(t1, span24h), '12-22 23:30')
+  assert.equal(formatLatencyAxisTime(t2, span24h, t1), '12-23 00:30')
+  assert.equal(formatLatencyAxisTime(t3, span24h, t2), '03:30')
 })
 
 test('fleet: computeFleetStats aggregates online, hidden, countries, and expiry', () => {

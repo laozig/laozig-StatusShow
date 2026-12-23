@@ -272,3 +272,39 @@ export function buildMonotonePath(pts: { x: number; y: number }[]): string {
   }
   return d
 }
+
+/** 按 1-2-2.5-5 序列生成友好的 Y 轴刻度与上界，避免出现 19/38/56ms 类非整数刻度 */
+export function niceYTicks(maxVal: number, targetSteps = 4): { top: number; ticks: number[] } {
+  const safeMax = Number.isFinite(maxVal) && maxVal > 0 ? maxVal : 20
+  const rawStep = safeMax / Math.max(1, targetSteps)
+  const mag = 10 ** Math.floor(Math.log10(rawStep))
+  const norm = rawStep / mag
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10
+  const step = niceNorm * mag
+  const count = Math.max(2, Math.ceil(safeMax / step))
+  const ticks: number[] = []
+  for (let i = 0; i <= count; i++) {
+    ticks.push(Math.round(step * i * 100) / 100)
+  }
+  return { top: ticks[ticks.length - 1], ticks }
+}
+
+/** 格式化 X 轴时间刻度：长跨度(>=12h)在首刻度或跨日时附带 MM-DD */
+export function formatLatencyAxisTime(ts: number, spanMs: number, prevTs?: number): string {
+  const d = new Date(ts)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const timeStr = `${hh}:${mm}`
+  if (spanMs >= 12 * 60 * 60 * 1000) {
+    const isDayChange =
+      prevTs == null ||
+      new Date(prevTs).getDate() !== d.getDate() ||
+      new Date(prevTs).getMonth() !== d.getMonth()
+    if (isDayChange) {
+      const mo = String(d.getMonth() + 1).padStart(2, '0')
+      const day = String(d.getDate()).padStart(2, '0')
+      return `${mo}-${day} ${timeStr}`
+    }
+  }
+  return timeStr
+}
