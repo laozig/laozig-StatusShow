@@ -1,5 +1,5 @@
 import { forwardRef } from 'react'
-import { Search as SearchIcon } from 'lucide-react'
+import { Search as SearchIcon, X } from 'lucide-react'
 import { Input } from './ui/input'
 import { cn } from '../utils/cn'
 
@@ -13,18 +13,31 @@ interface Props {
 
 export const Search = forwardRef<HTMLInputElement, Props>(
   ({ value, onChange, className, autoFocus, tabIndex }, ref) => (
-    <div className={cn('relative w-44 md:w-56', className)}>
-      <SearchIcon className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+    <div className={cn('relative w-44 xl:w-56', className)}>
+      <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
       <Input
         ref={ref}
-        type="search"
+        type="text"
+        inputMode="search"
+        aria-label="搜索节点"
         placeholder="搜索节点…"
         value={value}
         onChange={e => onChange(e.target.value)}
-        className="pl-8"
+        className={cn('pl-8', value && 'pr-8')}
         autoFocus={autoFocus}
         tabIndex={tabIndex}
       />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          aria-label="清除搜索"
+          tabIndex={tabIndex}
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
     </div>
   ),
 )

@@ -1,36 +1,13 @@
-import { useMemo } from 'react'
+import { memo } from 'react'
 import { ArrowDown, ArrowUp, Globe, TrendingUp, TrendingDown } from 'lucide-react'
 import { bytes } from '../utils/format'
-import { deriveUsage } from '../utils/derive'
-import type { Node } from '../types'
+import type { FleetStats } from '../utils/fleet'
 
 interface Props {
-  nodes: Map<string, Node>
+  stats: FleetStats
 }
 
-export function NetworkGauge({ nodes }: Props) {
-  const stats = useMemo(() => {
-    let netInSum = 0, netOutSum = 0
-    let totalRecv = 0, totalTrans = 0
-
-    for (const n of nodes.values()) {
-      if (n.meta?.hidden) continue
-      if (n.online) {
-        const u = deriveUsage(n)
-        netInSum += u.netIn || 0
-        netOutSum += u.netOut || 0
-      }
-      if (n.dynamic?.total_received) totalRecv += n.dynamic.total_received
-      if (n.dynamic?.total_transmitted) totalTrans += n.dynamic.total_transmitted
-    }
-
-    return {
-      netInSum, netOutSum,
-      totalRecv, totalTrans,
-      totalTraffic: totalRecv + totalTrans,
-    }
-  }, [nodes])
-
+export const NetworkGauge = memo(function NetworkGauge({ stats }: Props) {
   return (
     <div className="card-glass rounded-xl px-4 py-3 relative panel-arch">
       <div className="flex items-center gap-2 mb-2">
@@ -40,17 +17,17 @@ export function NetworkGauge({ nodes }: Props) {
         </span>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-3">
         <StatCell
           icon={<ArrowDown className="h-3 w-3 text-cyan-600 dark:text-cyan-400 shrink-0" />}
           label="实时入站"
-          value={`${bytes(stats.netInSum)}/s`}
+          value={`${bytes(stats.netIn)}/s`}
           color="text-cyan-600 dark:text-cyan-400"
         />
         <StatCell
           icon={<ArrowUp className="h-3 w-3 text-orange-600 dark:text-orange-400 shrink-0" />}
           label="实时出站"
-          value={`${bytes(stats.netOutSum)}/s`}
+          value={`${bytes(stats.netOut)}/s`}
           color="text-orange-600 dark:text-orange-400"
         />
         <StatCell
@@ -76,10 +53,10 @@ export function NetworkGauge({ nodes }: Props) {
       </div>
     </div>
   )
-}
+})
 
 function StatCell({
-  icon, label, value, color
+  icon, label, value, color,
 }: {
   icon: React.ReactNode
   label: string
@@ -91,7 +68,7 @@ function StatCell({
       {icon}
       <div className="min-w-0 flex-1">
         <div className="text-[10px] text-muted-foreground">{label}</div>
-        <div className={`font-mono font-bold text-sm truncate ${color}`}>{value}</div>
+        <div className={`font-mono font-bold text-sm truncate ${color}`} title={value}>{value}</div>
       </div>
     </div>
   )

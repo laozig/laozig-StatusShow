@@ -19,7 +19,7 @@ export interface Currency {
   rate: number
 }
 
-// 以 USD 为基准的静态汇率(每 1 USD 兑换的目标币种数量)。
+// 展示币种按钮列表（最常用 14 种）
 export const CURRENCIES: Currency[] = [
   { code: 'USD', name: '美元', symbol: '$', rate: 1 },
   { code: 'CNY', name: '人民币', symbol: '¥', rate: 7.25 },
@@ -37,7 +37,21 @@ export const CURRENCIES: Currency[] = [
   { code: 'BRL', name: '雷亚尔', symbol: 'R$', rate: 5.0 },
 ]
 
-const BY_CODE = new Map(CURRENCIES.map(c => [c.code, c]))
+// 额外可识别的常见小众 VPS 币种（防止被静默当成 USD 放大几十倍）
+const EXTRA_CURRENCIES: Currency[] = [
+  { code: 'CHF', name: '瑞士法郎', symbol: 'CHF ', rate: 0.88 },
+  { code: 'TRY', name: '土耳其里拉', symbol: '₺', rate: 36 },
+  { code: 'PLN', name: '波兰兹罗提', symbol: 'zł', rate: 4.0 },
+  { code: 'MYR', name: '马来西亚林吉特', symbol: 'RM', rate: 4.45 },
+  { code: 'THB', name: '泰铢', symbol: '฿', rate: 34.5 },
+  { code: 'VND', name: '越南盾', symbol: '₫', rate: 25400 },
+  { code: 'NZD', name: '新西兰元', symbol: 'NZ$', rate: 1.72 },
+  { code: 'PHP', name: '菲律宾比索', symbol: '₱', rate: 58 },
+  { code: 'IDR', name: '印尼盾', symbol: 'Rp', rate: 16200 },
+  { code: 'UAH', name: '乌克兰格里夫纳', symbol: '₴', rate: 41.5 },
+]
+
+const BY_CODE = new Map([...CURRENCIES, ...EXTRA_CURRENCIES].map(c => [c.code, c]))
 
 // 自由格式单位 -> 规范化代码 的别名表。键全部小写比较。
 const ALIASES: Record<string, string> = {
@@ -45,8 +59,8 @@ const ALIASES: Record<string, string> = {
   $: 'USD', us$: 'USD', usd: 'USD', dollar: 'USD', '美元': 'USD', '刀': 'USD', '美刀': 'USD',
   // CNY(¥ 默认归 CNY)
   '¥': 'CNY', '￥': 'CNY', cny: 'CNY', rmb: 'CNY', '人民币': 'CNY', '元': 'CNY', '块': 'CNY', '块钱': 'CNY',
-  // JPY(需显式写 JPY/日元/円 才归日元)
-  jpy: 'JPY', '日元': 'JPY', '円': 'JPY', yen: 'JPY', '日圆': 'JPY',
+  // JPY(需显式写 JPY/JP¥/日元/円 才归日元)
+  'jp¥': 'JPY', 'jp￥': 'JPY', jpy: 'JPY', '日元': 'JPY', '円': 'JPY', yen: 'JPY', '日圆': 'JPY',
   // EUR
   '€': 'EUR', eur: 'EUR', '欧元': 'EUR', euro: 'EUR', '欧': 'EUR',
   // GBP
@@ -58,28 +72,35 @@ const ALIASES: Record<string, string> = {
   // KRW
   '₩': 'KRW', krw: 'KRW', '韩元': 'KRW', won: 'KRW', '韩币': 'KRW',
   // SGD
-  s$: 'SGD', sgd: 'SGD', '新加坡元': 'SGD', '坡币': 'SGD', '新币': 'SGD',
+  s$: 'SGD', sg$: 'SGD', sgd: 'SGD', '新加坡元': 'SGD', '坡币': 'SGD', '新币': 'SGD',
   // CAD
-  c$: 'CAD', cad: 'CAD', '加元': 'CAD', '加币': 'CAD',
+  c$: 'CAD', ca$: 'CAD', cad: 'CAD', '加元': 'CAD', '加币': 'CAD',
   // AUD
-  a$: 'AUD', aud: 'AUD', '澳元': 'AUD', '澳币': 'AUD',
+  a$: 'AUD', au$: 'AUD', aus$: 'AUD', aud: 'AUD', '澳元': 'AUD', '澳币': 'AUD',
   // RUB
   '₽': 'RUB', rub: 'RUB', '卢布': 'RUB', '俄罗斯卢布': 'RUB',
   // INR
   '₹': 'INR', inr: 'INR', '卢比': 'INR', '印度卢比': 'INR',
   // BRL
   r$: 'BRL', brl: 'BRL', '雷亚尔': 'BRL',
+  // Extra
+  chf: 'CHF', '瑞郎': 'CHF', '瑞士法郎': 'CHF',
+  '₺': 'TRY', try: 'TRY', '里拉': 'TRY', '土耳其里拉': 'TRY',
+  'zł': 'PLN', pln: 'PLN', '兹罗提': 'PLN',
+  rm: 'MYR', myr: 'MYR', '马币': 'MYR', '林吉特': 'MYR',
+  '฿': 'THB', thb: 'THB', '泰铢': 'THB',
+  '₫': 'VND', vnd: 'VND', '越南盾': 'VND',
+  nz$: 'NZD', nzd: 'NZD', '纽币': 'NZD', '新西兰元': 'NZD',
+  '₱': 'PHP', php: 'PHP', '比索': 'PHP',
+  rp: 'IDR', idr: 'IDR', '印尼盾': 'IDR',
+  '₴': 'UAH', uah: 'UAH', '格里夫纳': 'UAH',
 }
 
-// 多字符别名按长度降序预排序,避免 "$"/"元"/"¥" 先吞掉 "HK$"/"NT$"/"日元"/"美元"/"韩元" 等
+// 多字符别名按长度降序预排序,避免 "$"/"元"/"¥" 先吞掉 "HK$"/"NT$"/"JP¥"/"AUS$"/"日元"/"美元" 等
 const MULTI_ALIASES = Object.entries(ALIASES)
   .filter(([k]) => k.length > 1)
   .sort((a, b) => b[0].length - a[0].length)
 
-/**
- * 把任意自由格式的单位字符串规范化成币种代码。
- * 解析优先级:精确代码 -> 整串别名 -> 内嵌多字符别名/代码 -> 单字符符号 -> 兜底 USD。
- */
 export function normalizeCurrency(unit: string | undefined | null): string {
   if (unit == null) return 'USD'
   const raw = String(unit).trim()
@@ -94,7 +115,7 @@ export function normalizeCurrency(unit: string | undefined | null): string {
   if (ALIASES[lower]) return ALIASES[lower]
   if (ALIASES[raw]) return ALIASES[raw]
 
-  // 3) 内嵌多字符别名/货币代码优先(最长优先),避免 "HK$" 被 "$" 抢先归为 USD、"日元" 被 "元" 归为 CNY
+  // 3) 内嵌多字符别名/货币代码优先(最长优先)
   for (const [key, code] of MULTI_ALIASES) {
     if (lower.includes(key) || raw.includes(key)) return code
   }
@@ -102,7 +123,6 @@ export function normalizeCurrency(unit: string | undefined | null): string {
     if (ALIASES[ch]) return ALIASES[ch]
   }
 
-  // 4) 兜底
   return 'USD'
 }
 
@@ -116,6 +136,7 @@ export function getCurrency(code: string): Currency {
 
 const FX_CACHE_KEY = 'nodeget.fxrates'
 const FX_TTL = 24 * 3600 * 1000
+const FX_TIMEOUT_MS = 8000
 const FX_ENDPOINT = 'https://open.er-api.com/v6/latest/USD'
 
 let liveRates: Record<string, number> | null = null
@@ -127,7 +148,7 @@ let fxPromise: Promise<void> | null = null
 /** 取某币种相对 USD 的汇率:优先实时,否则静态 */
 function rateOf(code: string): number {
   const live = liveRates?.[code]
-  if (typeof live === 'number' && live > 0) return live
+  if (typeof live === 'number' && Number.isFinite(live) && live > 0) return live
   return getCurrency(code).rate
 }
 
@@ -149,19 +170,21 @@ export function ensureLiveRates(): Promise<void> {
     try {
       const raw = localStorage.getItem(FX_CACHE_KEY)
       if (raw) {
-        const cached = JSON.parse(raw) as { ts: number; rates: Record<string, number> }
+        const cached = JSON.parse(raw) as { ts: number; updatedAt?: number; rates: Record<string, number> }
         if (cached?.rates && Date.now() - cached.ts < FX_TTL) {
           liveRates = cached.rates
-          liveUpdatedAt = cached.ts
+          liveUpdatedAt = cached.updatedAt ?? cached.ts
           fxFetchedAt = cached.ts
           fxVersion++
           return
         }
       }
     } catch { /* ignore */ }
-    // 2) 拉取
+    // 2) 拉取(带超时,避免挂死永久卡住 fxPromise)
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), FX_TIMEOUT_MS) : null
     try {
-      const res = await fetch(FX_ENDPOINT)
+      const res = await fetch(FX_ENDPOINT, ctrl ? { signal: ctrl.signal } : undefined)
       if (!res.ok) throw new Error(`fx ${res.status}`)
       const j = await res.json()
       if (j?.result === 'success' && j.rates) {
@@ -169,37 +192,41 @@ export function ensureLiveRates(): Promise<void> {
         liveUpdatedAt = j.time_last_update_unix ? j.time_last_update_unix * 1000 : Date.now()
         fxFetchedAt = Date.now()
         fxVersion++
-        try { localStorage.setItem(FX_CACHE_KEY, JSON.stringify({ ts: fxFetchedAt, rates: j.rates })) } catch { /* ignore */ }
+        try {
+          localStorage.setItem(
+            FX_CACHE_KEY,
+            JSON.stringify({ ts: fxFetchedAt, updatedAt: liveUpdatedAt, rates: j.rates }),
+          )
+        } catch { /* ignore */ }
       } else {
         if (fxPromise === req) fxPromise = null
       }
     } catch {
-      /* 网络失败:保持静态汇率,清空 fxPromise 允许后续重试 */
       if (fxPromise === req) fxPromise = null
+    } finally {
+      if (timer != null) clearTimeout(timer)
     }
   })()
   fxPromise = req
   return req
 }
 
-/** 给定金额 + 原始单位 -> 折算为 USD */
 export function toUSD(amount: number, fromUnit: string | undefined | null): number {
   const rate = rateOf(normalizeCurrency(fromUnit))
-  if (!Number.isFinite(amount) || rate <= 0) return 0
+  if (!Number.isFinite(amount) || !Number.isFinite(rate) || rate <= 0) return 0
   return amount / rate
 }
 
-/** USD 金额 -> 目标币种代码金额 */
 export function fromUSD(usd: number, toCode: string): number {
-  return usd * rateOf(toCode)
+  const rate = rateOf(toCode)
+  if (!Number.isFinite(usd) || !Number.isFinite(rate)) return 0
+  return usd * rate
 }
 
-/** 在两个任意单位之间换算 */
 export function convert(amount: number, fromUnit: string | undefined | null, toCode: string): number {
   return fromUSD(toUSD(amount, fromUnit), toCode)
 }
 
-/** 格式化为「符号 + 金额」,带千位分隔 */
 export function formatMoney(amount: number, code: string, fractionDigits = 2): string {
   const c = getCurrency(code)
   const n = Number.isFinite(amount) ? amount : 0

@@ -19,7 +19,8 @@ export interface BillingView {
 }
 
 const ROUTE = '/nodeget/worker-route/traffic-billing/list'
-const INTERVAL_MS = 30000
+const INTERVAL_MS = 30_000
+const HTTP_TIMEOUT_MS = 10_000
 
 // 后端 backend_url 为 wss://host[/path]，worker HTTP 路由在同 host 的 https origin 下
 function baseFrom(backendUrl: string): string | null {
@@ -27,6 +28,7 @@ function baseFrom(backendUrl: string): string | null {
     const u = new URL(backendUrl)
     if (u.protocol === 'wss:') u.protocol = 'https:'
     else if (u.protocol === 'ws:') u.protocol = 'http:'
+    else if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
     return u.origin
   } catch {
     return null
@@ -54,9 +56,30 @@ export function billingText(b: BillingView): string {
 export function billingClass(b: BillingView): string {
   const a = b.alerts_triggered || {}
   const over = (b.percent != null && b.percent >= 95) || a['0.95'] === true
-  if (over) return 'text-rose-500'
+  if (over) return 'text-rose-600 dark:text-rose-400'
   const warn = (b.percent != null && b.percent >= 80) || a['0.8'] === true
-  return warn ? 'text-amber-500' : ''
+  return warn ? 'text-amber-600 dark:text-amber-400' : ''
+}
+
+function billingEqual(a: BillingView | undefined, b: BillingView): boolean {
+  if (!a) return false
+  const a08 = !!a.alerts_triggered?.['0.8']
+  const b08 = !!b.alerts_triggered?.['0.8']
+  const a95 = !!a.alerts_triggered?.['0.95']
+  const b95 = !!b.alerts_triggered?.['0.95']
+  return (
+    a.enabled === b.enabled &&
+    a.mode === b.mode &&
+    a.billing_day === b.billing_day &&
+    a.quota_gb === b.quota_gb &&
+    a.used_bytes === b.used_bytes &&
+    a.used_gb === b.used_gb &&
+    a.percent === b.percent &&
+    a.remaining_gb === b.remaining_gb &&
+    a.last_update === b.last_update &&
+    a08 === b08 &&
+    a95 === b95
+  )
 }
 
 // 轮询所有后端的 traffic-billing /list，按 uuid 合并为 Map
@@ -79,6 +102,7 @@ export function useTrafficBilling(config: SiteConfig | null): Map<string, Billin
     let stopped = false
     let loading = false
     let lastLoadAt = 0
+    const lifecycleAc = new AbortController()
     const perBase = new Map<string, BillingView[]>()
 
     const load = async () => {
@@ -89,8 +113,12 @@ export function useTrafficBilling(config: SiteConfig | null): Map<string, Billin
       try {
         await Promise.all(
           basesRef.current.map(async base => {
+            const ac = new AbortController()
+            const onAbort = () => ac.abort()
+            lifecycleAc.signal.addEventListener('abort', onAbort, { once: true })
+            const timer = setTimeout(() => ac.abort(), HTTP_TIMEOUT_MS)
             try {
-              const r = await fetch(base + ROUTE, { cache: 'no-store' })
+              const r = await fetch(base + ROUTE, { cache: 'no-store', signal: ac.signal })
               if (!r.ok) return
               const d = await r.json()
               if (d && d.ok && Array.isArray(d.nodes)) {
@@ -99,15 +127,33 @@ export function useTrafficBilling(config: SiteConfig | null): Map<string, Billin
               }
             } catch {
               /* 后端/worker 不可用时静默,保留该后端上次数据 */
+            } finally {
+              clearTimeout(timer)
+              lifecycleAc.signal.removeEventListener('abort', onAbort)
             }
           }),
         )
         if (!stopped && updated) {
-          const next = new Map<string, BillingView>()
+          const merged = new Map<string, BillingView>()
           for (const nodes of perBase.values()) {
-            for (const n of nodes) next.set(n.uuid, n)
+            for (const n of nodes) {
+              if (n?.uuid) merged.set(n.uuid, n)
+            }
           }
-          setMap(next)
+          setMap(prev => {
+            let changed = prev.size !== merged.size
+            const next = new Map<string, BillingView>()
+            for (const [uuid, item] of merged) {
+              const prevItem = prev.get(uuid)
+              if (billingEqual(prevItem, item)) {
+                next.set(uuid, prevItem!)
+              } else {
+                changed = true
+                next.set(uuid, item)
+              }
+            }
+            return changed ? next : prev
+          })
         }
       } finally {
         loading = false
@@ -125,6 +171,7 @@ export function useTrafficBilling(config: SiteConfig | null): Map<string, Billin
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
+      lifecycleAc.abort()
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }

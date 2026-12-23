@@ -1,36 +1,24 @@
-import { useMemo } from 'react'
+import { memo } from 'react'
 import { Activity, WifiOff, ArrowDown, ArrowUp, Zap } from 'lucide-react'
 import { bytes } from '../utils/format'
-import { deriveUsage } from '../utils/derive'
 import { cn } from '../utils/cn'
-import type { Node } from '../types'
+import type { FleetStats } from '../utils/fleet'
+import type { PoolConnectionState } from '../api/pool'
 
 interface Props {
-  nodes: Map<string, Node>
+  stats: FleetStats
+  connectionState?: PoolConnectionState
 }
 
-export function GlobalStatusBar({ nodes }: Props) {
-  const stats = useMemo(() => {
-    let online = 0, offline = 0
-    let netInSum = 0, netOutSum = 0
+const CONN_META: Record<PoolConnectionState, { label: string; dot: string; ping?: string; text: string }> = {
+  connected: { label: 'LIVE', dot: 'bg-emerald-500', ping: 'bg-emerald-400', text: 'text-muted-foreground' },
+  degraded: { label: '部分异常', dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400' },
+  reconnecting: { label: '重连中', dot: 'bg-rose-500', ping: 'bg-rose-400', text: 'text-rose-600 dark:text-rose-400' },
+  connecting: { label: '连接中', dot: 'bg-sky-500', ping: 'bg-sky-400', text: 'text-sky-600 dark:text-sky-400' },
+}
 
-    for (const n of nodes.values()) {
-      if (n.meta?.hidden) continue
-      if (n.online) {
-        online++
-        const u = deriveUsage(n)
-        netInSum += u.netIn || 0
-        netOutSum += u.netOut || 0
-      } else {
-        offline++
-      }
-    }
-
-    const total = online + offline
-    const health = total > 0 ? (online / total) * 100 : 0
-
-    return { online, offline, total, netInSum, netOutSum, health }
-  }, [nodes])
+export const GlobalStatusBar = memo(function GlobalStatusBar({ stats, connectionState = 'connected' }: Props) {
+  if (stats.total === 0) return null
 
   const healthColor = stats.health >= 90
     ? 'text-emerald-600 dark:text-emerald-400'
@@ -44,7 +32,7 @@ export function GlobalStatusBar({ nodes }: Props) {
       ? 'bg-amber-500/10'
       : 'bg-red-500/10'
 
-  if (stats.total === 0) return null
+  const conn = CONN_META[connectionState]
 
   return (
     <div className="card-glass rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-4 text-xs font-mono overflow-x-auto">
@@ -79,11 +67,11 @@ export function GlobalStatusBar({ nodes }: Props) {
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         <span className="inline-flex items-center gap-1 text-cyan-600 dark:text-cyan-400">
           <ArrowDown className="h-3 w-3" />
-          {bytes(stats.netInSum)}/s
+          {bytes(stats.netIn)}/s
         </span>
         <span className="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400">
           <ArrowUp className="h-3 w-3" />
-          {bytes(stats.netOutSum)}/s
+          {bytes(stats.netOut)}/s
         </span>
       </div>
 
@@ -91,18 +79,20 @@ export function GlobalStatusBar({ nodes }: Props) {
       <div className="hidden sm:contents">
         <div className="w-px h-5 bg-border shrink-0" />
         <span className="text-muted-foreground shrink-0">
-          ↑↓ {bytes(stats.netInSum + stats.netOutSum)}/s
+          ↑↓ {bytes(stats.netIn + stats.netOut)}/s
         </span>
       </div>
 
-      {/* Live dot */}
+      {/* Real connection indicator */}
       <div className="ml-auto flex items-center gap-1.5 shrink-0">
         <span className="relative flex h-2 w-2">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+          {conn.ping && (
+            <span className={cn('animate-ping absolute inline-flex h-full w-full rounded-full opacity-75', conn.ping)} />
+          )}
+          <span className={cn('relative inline-flex rounded-full h-2 w-2', conn.dot)} />
         </span>
-        <span className="text-muted-foreground">LIVE</span>
+        <span className={conn.text}>{conn.label}</span>
       </div>
     </div>
   )
-}
+})

@@ -36,10 +36,8 @@ export function NodeStatusWatcher({ nodes, loading = false }: Props) {
     }
 
     if (visible.length === 0) {
-      if (nodes.size === 0) {
-        initialRef.current = true
-        prevRef.current = new Map()
-      }
+      prevRef.current = new Map()
+      if (nodes.size === 0) initialRef.current = true
       return
     }
 

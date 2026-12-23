@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import {
   Eye, Copy, Hash, GitCompareArrows, RefreshCw, LayoutGrid, Table as TableIcon,
   Globe, Coins, Palette, ArrowUp, Maximize, Pin, PinOff,
@@ -11,6 +11,7 @@ import type { Node, View } from '../types'
 
 interface Props {
   nodes: Map<string, Node>
+  compareIds?: string[]
   onOpenNode: (uuid: string) => void
   onToggleCompare: (uuid: string) => void
   onTogglePin: (uuid: string) => void
@@ -42,8 +43,23 @@ function toggleFullscreen() {
   else document.documentElement.requestFullscreen?.().catch(() => {})
 }
 
-export function ContextMenu({
-  nodes, onOpenNode, onToggleCompare, onTogglePin, onTheme, onBilling, onSetView, onRefresh,
+function scrollToTopSmooth() {
+  const reduced =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' })
+}
+
+export const ContextMenu = memo(function ContextMenu({
+  nodes,
+  compareIds = [],
+  onOpenNode,
+  onToggleCompare,
+  onTogglePin,
+  onTheme,
+  onBilling,
+  onSetView,
+  onRefresh,
 }: Props) {
   const [state, setState] = useState<MenuState | null>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
@@ -54,9 +70,12 @@ export function ContextMenu({
 
   useEffect(() => {
     const onCtx = (e: MouseEvent) => {
+      // Shift+右键、选中文本、输入框或外部链接时保留浏览器原生右键菜单
+      if (e.shiftKey) return
+      const sel = window.getSelection?.()?.toString().trim()
+      if (sel) return
       const target = e.target as HTMLElement | null
-      // 输入框/可编辑区:保留浏览器原生右键菜单(复制/粘贴)
-      if (target?.closest('input, textarea, [contenteditable="true"]')) return
+      if (target?.closest('input, textarea, [contenteditable="true"], a[target="_blank"]')) return
       e.preventDefault()
       const el = target?.closest('[data-node-uuid]') as HTMLElement | null
       setPos(null)
@@ -114,10 +133,11 @@ export function ContextMenu({
   const entries: MenuEntry[] = []
   if (node) {
     const pinned = isPinned(node.uuid)
+    const inCompare = compareIds.includes(node.uuid)
     entries.push({ kind: 'label', label: displayName(node) })
     entries.push({ kind: 'item', label: '打开详情', icon: Eye, onClick: () => { onOpenNode(node.uuid); dismiss() } })
     entries.push({ kind: 'item', label: pinned ? '取消置顶' : '置顶', icon: pinned ? PinOff : Pin, onClick: () => { onTogglePin(node.uuid); dismiss() } })
-    entries.push({ kind: 'item', label: '加入对比', icon: GitCompareArrows, onClick: () => { onToggleCompare(node.uuid); dismiss() } })
+    entries.push({ kind: 'item', label: inCompare ? '移出对比' : '加入对比', icon: GitCompareArrows, onClick: () => { onToggleCompare(node.uuid); dismiss() } })
     entries.push({ kind: 'item', label: '复制名称', icon: Copy, onClick: () => copy(displayName(node), displayName(node)) })
     entries.push({ kind: 'item', label: '复制 UUID', icon: Hash, onClick: () => copy(node.uuid, node.uuid) })
     entries.push({ kind: 'divider' })
@@ -130,7 +150,7 @@ export function ContextMenu({
   entries.push({ kind: 'item', label: '费用统计', icon: Coins, onClick: () => { onBilling(); dismiss() } })
   entries.push({ kind: 'item', label: '主题外观', icon: Palette, onClick: () => { onTheme(); dismiss() } })
   entries.push({ kind: 'divider' })
-  entries.push({ kind: 'item', label: '回到顶部', icon: ArrowUp, onClick: () => { window.scrollTo({ top: 0, behavior: 'smooth' }); dismiss() } })
+  entries.push({ kind: 'item', label: '回到顶部', icon: ArrowUp, onClick: () => { scrollToTopSmooth(); dismiss() } })
   entries.push({ kind: 'item', label: isFullscreen() ? '退出全屏' : '全屏显示', icon: Maximize, onClick: () => { toggleFullscreen(); dismiss() } })
 
   // 视口内夹取定位(首帧估算,layoutEffect 按真实宽高修正)
@@ -144,13 +164,15 @@ export function ContextMenu({
   return (
     <div
       ref={ref}
+      role="menu"
+      aria-label="快捷操作"
       className="fixed z-[80] min-w-[190px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-border/60 bg-popover/95 backdrop-blur-xl shadow-2xl py-1.5 animate-in fade-in zoom-in-95 duration-100 origin-top-left"
       style={{ left, top }}
       onClick={e => e.stopPropagation()}
       onContextMenu={e => { e.preventDefault(); e.stopPropagation() }}
     >
       {entries.map((e, i) => {
-        if (e.kind === 'divider') return <div key={i} className="my-1 h-px bg-border/50" />
+        if (e.kind === 'divider') return <div key={i} role="separator" className="my-1 h-px bg-border/50" />
         if (e.kind === 'label') {
           return (
             <div key={i} className="px-3 py-1.5 text-[11px] font-medium text-muted-foreground truncate max-w-[220px]">
@@ -162,10 +184,12 @@ export function ContextMenu({
         return (
           <button
             key={i}
+            type="button"
+            role="menuitem"
             onClick={e.onClick}
             className={cn(
               'w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-left transition-colors',
-              'hover:bg-primary/10 hover:text-primary',
+              'hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:bg-primary/10 focus-visible:text-primary',
             )}
           >
             <Icon className="h-3.5 w-3.5 shrink-0 opacity-70" />
@@ -175,4 +199,4 @@ export function ContextMenu({
       })}
     </div>
   )
-}
+})

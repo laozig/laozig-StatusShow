@@ -60,8 +60,10 @@ export function SortMenu({
         variant="outline"
         size="sm"
         onClick={() => setOpen(o => !o)}
+        aria-label={`排序: ${current.label}`}
         aria-haspopup="menu"
         aria-expanded={open}
+        title={`排序: ${current.label}`}
         className="gap-1.5"
       >
         <ArrowUpDown className="h-3.5 w-3.5" />
@@ -69,6 +71,8 @@ export function SortMenu({
       </Button>
       {show && (
         <div
+          role="menu"
+          aria-label="排序选项"
           data-state={open ? 'open' : 'closed'}
           onAnimationEnd={() => {
             if (!open) setShow(false)
@@ -79,11 +83,13 @@ export function SortMenu({
             <button
               key={o.value}
               type="button"
+              role="menuitemradio"
+              aria-checked={o.value === value}
               onClick={() => {
                 onChange(o.value)
                 setOpen(false)
               }}
-              className="w-full flex items-center justify-between px-2.5 py-1.5 text-sm hover:bg-accent hover:text-accent-foreground"
+              className="w-full flex items-center justify-between px-2.5 py-1.5 text-sm hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:bg-accent focus-visible:text-accent-foreground"
             >
               <span>{o.label}</span>
               {o.value === value && <Check className="h-3.5 w-3.5" />}

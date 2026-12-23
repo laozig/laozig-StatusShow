@@ -7,30 +7,24 @@ export function useUserConfig() {
 
   useEffect(() => {
     let alive = true
-    if(!import.meta.env.DEV){
-      const suffix =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID().replaceAll(/-/g, '').slice(10)
-          : Math.random().toString(36).slice(2)
-      const rand = `${Date.now()}-${suffix}`
-      fetch('config.json?' + rand, { cache: 'no-cache' })
+    if (!import.meta.env.DEV) {
+      fetch('config.json', { cache: 'no-cache' })
         .then(r => {
           if (!r.ok) throw new Error(`config.json ${r.status}`)
           return r.json() as Promise<UserConfig>
         })
         .then(c => alive && setConfig(c))
-        .catch(e => alive && setError(e))
-    }else{
-
+        .catch(e => alive && setError(e instanceof Error ? e : new Error(String(e))))
+    } else {
       try {
-        if(import.meta.env.NODEGET_CONFIG){
+        if (import.meta.env.NODEGET_CONFIG) {
           const c = JSON.parse(import.meta.env.NODEGET_CONFIG)
-          alive && setConfig(c)
-        }else{
-          setError(new Error("检测到Dev模式，请先创建有效的Dev 环境变量 cp .env.example .env.local"))
+          if (alive) setConfig(c)
+        } else {
+          setError(new Error('检测到Dev模式，请先创建有效的Dev 环境变量 cp .env.example .env.local'))
         }
-      } catch (error) {
-          alive && setError(error)
+      } catch (err) {
+        if (alive) setError(err instanceof Error ? err : new Error(String(err)))
       }
     }
     return () => {

@@ -9,7 +9,6 @@ import { cpuLabel, deriveUsage, displayName, distroLogo, osLabel, virtLabel } fr
 import { cn, loadColor } from '../utils/cn'
 import { hasCost, remainingDays } from '../utils/cost'
 import { normalizeCurrency, formatMoney } from '../utils/currency'
-import { usePins } from '../hooks/usePins'
 import { billingText, billingClass, type BillingView } from '../hooks/useTrafficBilling'
 import { streamUnlockCompactText, streamUnlockToneClass, type StreamUnlockView } from '../hooks/useStreamUnlocks'
 import type { Node } from '../types'
@@ -17,6 +16,8 @@ import { memo, useId, type ReactNode } from 'react'
 
 interface Props {
   node: Node
+  pinned?: boolean
+  now?: number
   cardStyle?: string
   showPrice?: boolean
   showExpire?: boolean
@@ -24,7 +25,16 @@ interface Props {
   unlocks?: StreamUnlockView[]
 }
 
-function NodeCardInner({ node, cardStyle = 'glass', showPrice = true, showExpire = true, billing, unlocks = [] }: Props) {
+function NodeCardInner({
+  node,
+  pinned = false,
+  now,
+  cardStyle = 'glass',
+  showPrice = true,
+  showExpire = true,
+  billing,
+  unlocks = [],
+}: Props) {
   const u = deriveUsage(node)
   const tags = Array.isArray(node.meta?.tags) ? node.meta.tags : []
   const os = osLabel(node)
@@ -36,33 +46,40 @@ function NodeCardInner({ node, cardStyle = 'glass', showPrice = true, showExpire
   const remaining = remainingDays(expire)
   const cost = hasCost(node.meta)
   const code = normalizeCurrency(node.meta?.priceUnit)
-  const pinned = usePins().has(node.uuid)
   const history = Array.isArray(node.history) ? node.history : []
-  const rxTotal = node.dynamic?.total_received ?? 0
-  const txTotal = node.dynamic?.total_transmitted ?? 0
+  const rxTotal = typeof node.dynamic?.total_received === 'number' && Number.isFinite(node.dynamic.total_received) ? node.dynamic.total_received : 0
+  const txTotal = typeof node.dynamic?.total_transmitted === 'number' && Number.isFinite(node.dynamic.total_transmitted) ? node.dynamic.total_transmitted : 0
   const hasTraffic = rxTotal > 0 || txTotal > 0
 
-  // 新增数据:负载 / 磁盘读写 / 进程·连接 / GPU
   const d = node.dynamic
-  const load = d?.load_one != null
-    ? `${d.load_one.toFixed(2)} / ${(d.load_five ?? 0).toFixed(2)} / ${(d.load_fifteen ?? 0).toFixed(2)}`
-    : null
-  const hasIO = d?.read_speed != null || d?.write_speed != null
+  const load =
+    d?.load_one != null && Number.isFinite(d.load_one)
+      ? `${d.load_one.toFixed(2)} / ${(d.load_five != null && Number.isFinite(d.load_five) ? d.load_five : 0).toFixed(2)} / ${(d.load_fifteen != null && Number.isFinite(d.load_fifteen) ? d.load_fifteen : 0).toFixed(2)}`
+      : null
+  const hasIO =
+    (d?.read_speed != null && Number.isFinite(d.read_speed)) ||
+    (d?.write_speed != null && Number.isFinite(d.write_speed))
   const hasConn = d?.process_count != null || d?.tcp_connections != null || d?.udp_connections != null
   const gpuName = extractGpu(node.static?.gpu)
 
-  const cardClass = cardStyle === 'glass'
-    ? 'card-glass card-shine glow-ring'
-    : cardStyle === 'minimal'
-      ? 'card-minimal card-shine'
-      : 'card-classic card-shine'
+  const swapTotal =
+    d?.total_swap != null && Number.isFinite(d.total_swap) && d.total_swap > 0 ? d.total_swap : 0
+  const swapUsed =
+    d?.used_swap != null && Number.isFinite(d.used_swap) && d.used_swap >= 0 ? d.used_swap : null
+
+  const cardClass =
+    cardStyle === 'glass'
+      ? 'card-glass card-shine glow-ring'
+      : cardStyle === 'minimal'
+        ? 'card-minimal card-shine'
+        : 'card-classic card-shine'
 
   return (
     <a href={`#${encodeURIComponent(node.uuid)}`} data-node-uuid={node.uuid} className="block group h-full">
       <Card
         className={cn(
           cardClass,
-          'card-hud relative p-3 sm:p-4 flex flex-col gap-3 sm:gap-3.5 h-full',
+          'card-hud node-card-surface relative p-3 sm:p-4 flex flex-col gap-3 sm:gap-3.5 h-full',
           pinned && 'ring-1 ring-primary/40',
           !node.online && 'opacity-50 grayscale-[0.3]',
         )}
@@ -74,10 +91,10 @@ function NodeCardInner({ node, cardStyle = 'glass', showPrice = true, showExpire
         <span className="hud-corner hud-br" aria-hidden />
 
         {/* Header */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <StatusDot online={node.online} />
           {logo && (
-            <img src={logo} alt="" className="w-5 h-5 shrink-0 object-contain" loading="lazy" />
+            <img src={logo} alt="" width={20} height={20} className="w-5 h-5 shrink-0 object-contain" loading="lazy" />
           )}
           <span className="font-semibold flex-1 min-w-0 truncate text-sm" title={displayName(node)}>
             {displayName(node)}
@@ -106,103 +123,100 @@ function NodeCardInner({ node, cardStyle = 'glass', showPrice = true, showExpire
             value={u.disk}
             sub={u.diskTotal ? `${bytes(u.diskUsed)} / ${bytes(u.diskTotal)}` : null}
           />
-          {node.dynamic?.total_swap != null && node.dynamic.total_swap > 0 && (
+          {swapTotal > 0 && (
             <Metric
               label="Swap"
-              value={
-                node.dynamic.used_swap != null
-                  ? (node.dynamic.used_swap / node.dynamic.total_swap) * 100
-                  : 0
-              }
-              sub={
-                node.dynamic.used_swap != null
-                  ? `${bytes(node.dynamic.used_swap)} / ${bytes(node.dynamic.total_swap)}`
-                  : undefined
-              }
+              value={swapUsed != null ? Math.min(100, (swapUsed / swapTotal) * 100) : 0}
+              sub={swapUsed != null ? `${bytes(swapUsed)} / ${bytes(swapTotal)}` : undefined}
             />
           )}
         </div>
 
         {/* CPU 趋势火花线 */}
         {history.length > 2 && (
-          <CardSpark values={history.map(h => (typeof h.cpu === 'number' ? h.cpu : null))} />
+          <CardSpark values={history.map(h => (typeof h.cpu === 'number' && Number.isFinite(h.cpu) ? h.cpu : null))} />
         )}
 
         {/* Network + 总流量 + Uptime */}
         <div className="mt-auto pt-3 border-t border-dashed border-border/50 font-mono text-xs text-muted-foreground space-y-1.5">
-          <div className="flex items-center gap-3 text-[13px] text-foreground/85 font-medium">
+          <div className="flex items-center gap-3 text-[13px] text-foreground/85 font-medium min-w-0">
             <Stat icon={ArrowDown}>{bytes(u.netIn || 0)}/s</Stat>
             <Stat icon={ArrowUp}>{bytes(u.netOut || 0)}/s</Stat>
           </div>
           {hasTraffic && (
-            <div className="flex items-center gap-1.5" title="本机累计总流量">
+            <div className="flex items-center gap-1.5 min-w-0" title="本机累计总流量">
               <ArrowDownUp className="h-3 w-3 shrink-0" />
-              <span className="text-[10px]">总流量</span>
-              <span className="ml-auto tabular-nums">
+              <span className="text-[10px] shrink-0">总流量</span>
+              <span className="ml-auto tabular-nums truncate">
                 ↓ {bytes(rxTotal)}　↑ {bytes(txTotal)}
               </span>
             </div>
           )}
           {billing?.enabled && (
-            <div className={cn('flex items-center gap-1.5', billingClass(billing))} title="本计费周期已用流量(traffic-billing-worker)">
+            <div className={cn('flex items-center gap-1.5 min-w-0', billingClass(billing))} title="本计费周期已用流量(traffic-billing-worker)">
               <CalendarClock className="h-3 w-3 shrink-0" />
-              <span className="text-[10px]">本月</span>
-              <span className="ml-auto tabular-nums">{billingText(billing)}</span>
+              <span className="text-[10px] shrink-0">本月</span>
+              <span className="ml-auto tabular-nums truncate">{billingText(billing)}</span>
             </div>
           )}
           {load && (
-            <div className="flex items-center gap-1.5" title="负载 1/5/15 分钟">
+            <div className="flex items-center gap-1.5 min-w-0" title="负载 1/5/15 分钟">
               <Gauge className="h-3 w-3 shrink-0" />
-              <span className="text-[10px]">负载</span>
-              <span className="ml-auto tabular-nums">{load}</span>
+              <span className="text-[10px] shrink-0">负载</span>
+              <span className="ml-auto tabular-nums truncate">{load}</span>
             </div>
           )}
           {hasIO && (
-            <div className="flex items-center gap-1.5" title="磁盘读 / 写">
+            <div className="flex items-center gap-1.5 min-w-0" title="磁盘读 / 写">
               <HardDrive className="h-3 w-3 shrink-0" />
-              <span className="text-[10px]">读写</span>
-              <span className="ml-auto tabular-nums">
+              <span className="text-[10px] shrink-0">读写</span>
+              <span className="ml-auto tabular-nums truncate">
                 {bytes(d?.read_speed ?? 0)}/s · {bytes(d?.write_speed ?? 0)}/s
               </span>
             </div>
           )}
           {hasConn && (
-            <div className="flex items-center gap-1.5" title="进程数 · TCP/UDP 连接">
+            <div className="flex items-center gap-1.5 min-w-0" title="进程数 · TCP/UDP 连接">
               <Network className="h-3 w-3 shrink-0" />
-              <span className="text-[10px]">连接</span>
-              <span className="ml-auto tabular-nums">
+              <span className="text-[10px] shrink-0">连接</span>
+              <span className="ml-auto tabular-nums truncate">
                 {d?.process_count ?? '—'} 进程 · {d?.tcp_connections ?? '—'}/{d?.udp_connections ?? '—'}
               </span>
             </div>
           )}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <Stat icon={Clock}>{uptime(u.uptime)}</Stat>
-            <span className="ml-auto text-[10px]">{relativeAge(u.ts)}</span>
+            <span className="ml-auto text-[10px] shrink-0">{relativeAge(u.ts, now)}</span>
           </div>
         </div>
 
         {/* Price & Expiry row */}
-        {(showPrice && cost || showExpire && expire) && (
-          <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground">
+        {((showPrice && cost) || (showExpire && expire)) && (
+          <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground min-w-0">
             {showPrice && cost && price != null && price > 0 && (
-              <span className="inline-flex items-center gap-1">
-                <Coins className="h-3 w-3" />
-                {formatMoney(price, code)}/{node.meta?.priceCycle || 30}天
+              <span className="inline-flex items-center gap-1 truncate">
+                <Coins className="h-3 w-3 shrink-0" />
+                {node.meta.priceCycle > 0
+                  ? `${formatMoney(price, code)}/${node.meta.priceCycle}天`
+                  : `${formatMoney(price, code)} · 一次性`}
               </span>
             )}
             {showExpire && expire && (
-              <span className={cn(
-                'inline-flex items-center gap-1 ml-auto',
-                remaining != null && remaining <= 7 && 'text-amber-500',
-                remaining != null && remaining <= 0 && 'text-destructive',
-              )}>
-                <Timer className="h-3 w-3" />
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 ml-auto shrink-0',
+                  remaining != null && remaining >= 0 && remaining <= 7 && 'text-amber-600 dark:text-amber-400',
+                  remaining != null && remaining < 0 && 'text-rose-600 dark:text-rose-400',
+                )}
+              >
+                <Timer className="h-3 w-3 shrink-0" />
                 {remaining != null
-                  ? remaining > 0
-                    ? `${remaining}天`
-                    : '已过期'
-                  : expire
-                }
+                  ? remaining < 0
+                    ? '已过期'
+                    : remaining === 0
+                      ? '今日到期'
+                      : `${remaining}天`
+                  : expire}
               </span>
             )}
           </div>
@@ -239,20 +253,18 @@ function NodeCardInner({ node, cardStyle = 'glass', showPrice = true, showExpire
   )
 }
 
-// 轮询每 2s/5s 会重建整个 nodes Map（每个 Node 都是新对象），默认浅比较必失效。
-// 这里按“数据是否真的变了”来比：dynamic.timestamp 不变 + online 不变 + 元数据/解锁/账单引用不变 → 跳过重渲染。
-// 不比较 node.history：它每轮 slice 都产生新引用，但只要 timestamp 没变内容就没变。
 function nodeCardPropsEqual(a: Props, b: Props) {
   const x = a.node
   const y = b.node
   return (
     x.uuid === y.uuid &&
     x.online === y.online &&
-    x.dynamic?.timestamp === y.dynamic?.timestamp &&
-    relativeAge(x.dynamic?.timestamp) === relativeAge(y.dynamic?.timestamp) &&
-    x.history.length === y.history.length &&
+    x.dynamic === y.dynamic &&
+    x.history === y.history &&
     x.meta === y.meta &&
     x.static === y.static &&
+    a.pinned === b.pinned &&
+    relativeAge(x.dynamic?.timestamp, a.now) === relativeAge(y.dynamic?.timestamp, b.now) &&
     a.unlocks === b.unlocks &&
     a.billing === b.billing &&
     a.cardStyle === b.cardStyle &&
@@ -277,7 +289,7 @@ function extractGpu(gpu: unknown): string | null {
 
 function CardSpark({ values }: { values: (number | null)[] }) {
   const uid = useId().replace(/:/g, '')
-  const pts = values.filter((v): v is number => v != null)
+  const pts = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
   if (pts.length < 2) return null
   const w = 100
   const h = 40
@@ -287,8 +299,8 @@ function CardSpark({ values }: { values: (number | null)[] }) {
   const n = values.length
   const coords: Array<[number, number]> = []
   values.forEach((v, i) => {
-    if (v == null) return
-    const x = (i / (n - 1)) * w
+    if (typeof v !== 'number' || !Number.isFinite(v)) return
+    const x = n > 1 ? (i / (n - 1)) * w : 0
     const y = h - ((v - min) / range) * (h - 6) - 3
     coords.push([x, y])
   })
@@ -330,9 +342,9 @@ function CardSpark({ values }: { values: (number | null)[] }) {
 
 function Stat({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
   return (
-    <span className="inline-flex items-center gap-1">
-      <Icon className="h-3 w-3" />
-      {children}
+    <span className="inline-flex items-center gap-1 min-w-0 truncate">
+      <Icon className="h-3 w-3 shrink-0" />
+      <span className="truncate">{children}</span>
     </span>
   )
 }

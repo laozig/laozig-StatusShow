@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { useAppearance, resolveMode } from '../hooks/useAppearance'
+import { memo, useEffect, useRef } from 'react'
+import { useAppearance } from '../hooks/useAppearance'
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion'
 
 interface Particle {
@@ -9,7 +9,7 @@ interface Particle {
   vy: number
   size: number
   opacity: number
-  hue: number
+  fill: string
 }
 
 // 从 --primary(格式 "H S% L%")解析色相,使粒子跟随当前强调色
@@ -20,11 +20,14 @@ function accentHue(fallback = 189): number {
   return Number.isFinite(h) ? h : fallback
 }
 
-export function Particles({ enabled }: { enabled: boolean }) {
+// 目标 ~45fps（22ms 间隔），既流畅又避免 120/144Hz 屏幕无谓空转
+const FRAME_INTERVAL_MS = 22
+
+export const Particles = memo(function Particles({ enabled }: { enabled: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const animRef = useRef<number>(0)
   const particlesRef = useRef<Particle[]>([])
-  const { accent, mode, preset } = useAppearance()
+  const { accent, resolvedMode, preset } = useAppearance()
   const reduced = usePrefersReducedMotion()
 
   useEffect(() => {
@@ -35,62 +38,101 @@ export function Particles({ enabled }: { enabled: boolean }) {
     if (!ctx) return
 
     const base = accentHue()
+    const isDark = resolvedMode === 'dark'
+    const dotL = isDark ? '70%' : '45%'
+    const lineL = isDark ? '60%' : '38%'
     let hidden = document.visibilityState !== 'visible'
+    let width = window.innerWidth
+    let height = window.innerHeight
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null
 
     const initParticles = (w: number, h: number) => {
       // 上限封顶:大屏(4K)按面积会产出上千粒子,连线是 O(n²),必须设上限
-      const count = Math.min(Math.floor((w * h) / 18000), 140)
+      const count = Math.min(Math.floor((w * h) / 20000), 110)
       const particles: Particle[] = []
       for (let i = 0; i < count; i++) {
+        const opacity = Math.random() * 0.4 + 0.1
+        const alpha = isDark ? opacity * 0.6 : opacity * 0.85
+        const hue = (base + (Math.random() * 50 - 25) + 360) % 360
         particles.push({
           x: Math.random() * w,
           y: Math.random() * h,
-          vx: (Math.random() - 0.5) * 0.3,
-          vy: (Math.random() - 0.5) * 0.3,
-          size: Math.random() * 2 + 0.5,
-          opacity: Math.random() * 0.4 + 0.1,
-          hue: base + (Math.random() * 50 - 25), // 围绕强调色色相浮动
+          vx: (Math.random() - 0.5) * 18, // 像素/秒（帧率无关）
+          vy: (Math.random() - 0.5) * 18,
+          size: Math.random() * 1.9 + 0.6,
+          opacity,
+          fill: `hsla(${hue.toFixed(0)}, 80%, ${dotL}, ${alpha.toFixed(3)})`,
         })
       }
       return particles
     }
 
-    const resize = () => {
-      canvas.width = window.innerWidth
-      canvas.height = window.innerHeight
-      particlesRef.current = initParticles(canvas.width, canvas.height)
+    const applySize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      width = window.innerWidth
+      height = window.innerHeight
+      canvas.width = Math.round(width * dpr)
+      canvas.height = Math.round(height * dpr)
+      canvas.style.width = `${width}px`
+      canvas.style.height = `${height}px`
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      particlesRef.current = initParticles(width, height)
     }
-    resize()
+    applySize()
 
-    const isDark = resolveMode(mode) === 'dark'
+    const onResize = () => {
+      if (resizeTimer != null) clearTimeout(resizeTimer)
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null
+        applySize()
+      }, 150)
+    }
 
-    const draw = () => {
+    // 3 档透明度的批量连线样式，大幅减少每帧 stroke() 与字符串分配次数
+    const edgeStyles = [
+      `hsla(${base.toFixed(0)}, 80%, ${lineL}, ${isDark ? 0.03 : 0.025})`,
+      `hsla(${base.toFixed(0)}, 80%, ${lineL}, ${isDark ? 0.055 : 0.045})`,
+      `hsla(${base.toFixed(0)}, 80%, ${lineL}, ${isDark ? 0.085 : 0.065})`,
+    ]
+    const maxDist = 115
+    const maxDistSq = maxDist * maxDist
+    const t1 = (maxDist * 0.35) ** 2
+    const t2 = (maxDist * 0.7) ** 2
+
+    let lastTs = performance.now()
+
+    const draw = (now: number) => {
       animRef.current = 0
-      // 标签页隐藏时跳过，不排队下一帧 RAF
       if (hidden) return
 
-      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      const elapsed = now - lastTs
+      if (elapsed < FRAME_INTERVAL_MS) {
+        animRef.current = requestAnimationFrame(draw)
+        return
+      }
+      const dt = Math.min(elapsed, 64) / 1000
+      lastTs = now
+
+      ctx.clearRect(0, 0, width, height)
       const particles = particlesRef.current
 
       for (const p of particles) {
-        p.x += p.vx
-        p.y += p.vy
+        p.x += p.vx * dt
+        p.y += p.vy * dt
 
-        if (p.x < 0) p.x = canvas.width
-        if (p.x > canvas.width) p.x = 0
-        if (p.y < 0) p.y = canvas.height
-        if (p.y > canvas.height) p.y = 0
+        if (p.x < 0) p.x = width
+        else if (p.x > width) p.x = 0
+        if (p.y < 0) p.y = height
+        else if (p.y > height) p.y = 0
 
         ctx.beginPath()
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2)
-        const alpha = isDark ? p.opacity * 0.6 : p.opacity
-        ctx.fillStyle = `hsla(${p.hue}, 80%, ${isDark ? '70%' : '50%'}, ${alpha})`
+        ctx.fillStyle = p.fill
         ctx.fill()
       }
 
-      // Draw connections
-      const maxDist = 120
-      const maxDistSq = maxDist * maxDist
+      // 分桶批量绘制连线
+      const buckets: [number[], number[], number[]] = [[], [], []]
       for (let i = 0; i < particles.length; i++) {
         const pi = particles[i]
         for (let j = i + 1; j < particles.length; j++) {
@@ -99,15 +141,23 @@ export function Particles({ enabled }: { enabled: boolean }) {
           const dy = pi.y - pj.y
           const distSq = dx * dx + dy * dy
           if (distSq < maxDistSq) {
-            const alpha = (1 - Math.sqrt(distSq) / maxDist) * (isDark ? 0.08 : 0.06)
-            ctx.beginPath()
-            ctx.moveTo(pi.x, pi.y)
-            ctx.lineTo(pj.x, pj.y)
-            ctx.strokeStyle = `hsla(${base}, 80%, ${isDark ? '60%' : '40%'}, ${alpha})`
-            ctx.lineWidth = 0.5
-            ctx.stroke()
+            const b = distSq < t1 ? 2 : distSq < t2 ? 1 : 0
+            buckets[b].push(pi.x, pi.y, pj.x, pj.y)
           }
         }
+      }
+
+      ctx.lineWidth = 0.6
+      for (let b = 0; b < 3; b++) {
+        const segs = buckets[b]
+        if (!segs.length) continue
+        ctx.beginPath()
+        for (let k = 0; k < segs.length; k += 4) {
+          ctx.moveTo(segs[k], segs[k + 1])
+          ctx.lineTo(segs[k + 2], segs[k + 3])
+        }
+        ctx.strokeStyle = edgeStyles[b]
+        ctx.stroke()
       }
 
       animRef.current = requestAnimationFrame(draw)
@@ -116,20 +166,25 @@ export function Particles({ enabled }: { enabled: boolean }) {
     // ⚡ 标签页隐藏时暂停 RAF（Firefox 后台不会自动停掉 RAF）
     const onVisible = () => {
       hidden = document.visibilityState !== 'visible'
-      if (!hidden && !animRef.current) animRef.current = requestAnimationFrame(draw)
+      if (!hidden && !animRef.current) {
+        lastTs = performance.now()
+        animRef.current = requestAnimationFrame(draw)
+      }
     }
 
-    window.addEventListener('resize', resize)
+    window.addEventListener('resize', onResize)
     document.addEventListener('visibilitychange', onVisible)
-    draw()
+    animRef.current = requestAnimationFrame(draw)
 
     return () => {
       cancelAnimationFrame(animRef.current)
-      window.removeEventListener('resize', resize)
+      animRef.current = 0
+      if (resizeTimer != null) clearTimeout(resizeTimer)
+      window.removeEventListener('resize', onResize)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [enabled, accent, mode, preset, reduced])
+  }, [enabled, accent, resolvedMode, preset, reduced])
 
   if (!enabled || reduced) return null
-  return <canvas ref={canvasRef} className="particles-canvas" />
-}
+  return <canvas ref={canvasRef} className="particles-canvas" aria-hidden />
+})

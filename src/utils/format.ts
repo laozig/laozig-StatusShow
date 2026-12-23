@@ -20,8 +20,9 @@ export function uptime(seconds?: number | null) {
 
 export function relativeAge(ts?: number | null, now = Date.now()) {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return '从未'
-  const s = Math.max(0, Math.round((now - ts) / 1000))
+  const s = Math.max(0, Math.floor((now - ts) / 1000))
   if (s < 60) return `${s} 秒前`
-  if (s < 3600) return `${Math.round(s / 60)} 分钟前`
-  return `${Math.round(s / 3600)} 小时前`
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`
+  return `${Math.floor(s / 86400)} 天前`
 }

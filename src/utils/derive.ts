@@ -1,25 +1,35 @@
 import type { Node, Usage } from '../types'
 
+const nonNeg = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
+
+const pos = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
+
 export function deriveUsage(node: Node): Usage {
   const d = node.dynamic
-  const memUsed = typeof d?.used_memory === 'number' && d.used_memory >= 0 ? d.used_memory : 0
-  const memTotal = typeof d?.total_memory === 'number' && d.total_memory > 0 ? d.total_memory : 0
-  const diskTotal = typeof d?.total_space === 'number' && d.total_space > 0 ? d.total_space : 0
-  const diskUsed = diskTotal > 0 && typeof d?.available_space === 'number'
-    ? Math.max(0, diskTotal - d.available_space)
-    : 0
+  const memUsedRaw = nonNeg(d?.used_memory)
+  const memUsed = memUsedRaw ?? 0
+  const memTotal = pos(d?.total_memory)
+  const diskTotal = pos(d?.total_space)
+  const availSpace = nonNeg(d?.available_space)
+  const diskUsed =
+    diskTotal > 0 && availSpace !== undefined
+      ? Math.max(0, Math.min(diskTotal, diskTotal - availSpace))
+      : 0
+  const cpuRaw = nonNeg(d?.cpu_usage)
   return {
-    cpu: d?.cpu_usage,
-    mem: memTotal > 0 && d?.used_memory != null ? (memUsed / memTotal) * 100 : undefined,
+    cpu: cpuRaw !== undefined ? Math.min(100, cpuRaw) : undefined,
+    mem: memTotal > 0 && memUsedRaw !== undefined ? Math.min(100, (memUsed / memTotal) * 100) : undefined,
     memUsed,
     memTotal,
-    disk: diskTotal > 0 && d?.available_space != null ? (diskUsed / diskTotal) * 100 : undefined,
+    disk: diskTotal > 0 && availSpace !== undefined ? (diskUsed / diskTotal) * 100 : undefined,
     diskUsed,
     diskTotal,
-    netIn: d?.receive_speed,
-    netOut: d?.transmit_speed,
-    uptime: d?.uptime,
-    ts: d?.timestamp,
+    netIn: nonNeg(d?.receive_speed),
+    netOut: nonNeg(d?.transmit_speed),
+    uptime: nonNeg(d?.uptime),
+    ts: pos(d?.timestamp) || undefined,
   }
 }
 
@@ -29,7 +39,9 @@ export function displayName(node: Node) {
 
 export function cpuLabel(node: Node) {
   const cpu = node.static?.cpu
-  const cores = cpu?.physical_cores ?? cpu?.per_core?.length
+  const phys = typeof cpu?.physical_cores === 'number' && cpu.physical_cores > 0 ? cpu.physical_cores : null
+  const logi = typeof cpu?.logical_cores === 'number' && cpu.logical_cores > 0 ? cpu.logical_cores : null
+  const cores = phys ?? logi ?? (cpu?.per_core?.length || null)
   const brand = cpu?.brand || cpu?.per_core?.[0]?.brand || ''
   const parts: string[] = []
   if (cores) parts.push(`${cores} 核`)

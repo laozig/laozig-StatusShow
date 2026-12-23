@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { taskQuery } from '../api/methods'
-import { BackendPool } from '../api/pool'
+import { BackendPool, type PoolEntry } from '../api/pool'
 import type { SiteConfig, TaskQueryResult } from '../types'
 
 export interface StreamUnlockView {
@@ -38,6 +38,7 @@ const SHORT: Record<StreamUnlockKey, string> = {
 
 const ROUTE = '/nodeget/worker-route/stream-unlock/results'
 const INTERVAL_MS = 60_000
+const HTTP_TIMEOUT_MS = 10_000
 const QUERY_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
 const QUERY_TIMEOUT_MS = 15_000
 const QUERY_LIMIT = 500
@@ -47,6 +48,7 @@ function baseFrom(backendUrl: string): string | null {
     const u = new URL(backendUrl)
     if (u.protocol === 'wss:') u.protocol = 'https:'
     else if (u.protocol === 'ws:') u.protocol = 'http:'
+    else if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
     return u.origin
   } catch {
     return null
@@ -73,17 +75,17 @@ export function streamUnlockShortLabel(key: string) {
   return SHORT[key as keyof typeof SHORT] || key
 }
 
-export function streamUnlockToneClass(status: string, message?: string | null) {
-  const s = (status || '').toLowerCase()
+export function streamUnlockToneClass(status: string, _message?: string | null) {
+  const s = (status || '').trim().toLowerCase()
   // 绿：解锁 / 有会员
   if (s === 'yes' || s === 'success') {
-    return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+    return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
   }
   // 黄：受限但能连——无会员(送中)/google.cn/Netflix 仅自制剧
   if (s === 'noprem' || s === 'cn' || s === 'org' || s === 'partial') {
-    return 'border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+    return 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
   }
-  // 灰：失败 / 连不上 / 无结果（红色不再使用）
+  // 灰：失败 / 连不上 / 无结果
   return 'border-border bg-muted text-muted-foreground'
 }
 
@@ -136,10 +138,11 @@ type TokenWithBase = SiteConfig['site_tokens'][number] & { __base: string }
 function normalizePayload(
   key: StreamUnlockKey,
   payload: Record<string, unknown>,
+  fallbackTs?: number | null,
 ): StreamUnlockView | null {
-  const region = toText(payload.region)
-  const rawError = toText(payload.error)
-  let status = toText(payload.status)
+  const region = toText(payload.region).trim()
+  const rawError = toText(payload.error).trim()
+  let status = toText(payload.status).trim().toLowerCase()
   let message = rawError || ''
 
   if (!status && typeof payload.blocked === 'boolean') {
@@ -148,7 +151,7 @@ function normalizePayload(
   if (!status) status = 'pending'
 
   if (key.startsWith('stream_unlock_youtube')) {
-    if (status === 'yes') {
+    if (status === 'yes' || status === 'success') {
       if (!message) message = 'Premium 可用'
     } else if (status === 'noprem') {
       if (!message) message = '无 Premium'
@@ -163,9 +166,9 @@ function normalizePayload(
       if (!message) message = '无结果'
     }
   } else {
-    if (status === 'yes') {
+    if (status === 'yes' || status === 'success') {
       if (!message) message = '完整解锁'
-    } else if (status === 'org') {
+    } else if (status === 'org' || status === 'partial') {
       if (!message) message = '仅自制剧'
     } else if (status === 'no') {
       if (!message) message = '未解锁'
@@ -177,6 +180,13 @@ function normalizePayload(
     }
   }
 
+  const ts =
+    typeof payload.timestamp === 'number' && Number.isFinite(payload.timestamp)
+      ? payload.timestamp
+      : typeof fallbackTs === 'number' && Number.isFinite(fallbackTs)
+        ? fallbackTs
+        : null
+
   return {
     key,
     label: LABELS[key],
@@ -184,7 +194,7 @@ function normalizePayload(
     region: region || null,
     message: message || null,
     hasV6: typeof payload.has_v6 === 'boolean' ? payload.has_v6 : null,
-    updatedAt: typeof payload.timestamp === 'number' ? payload.timestamp : null,
+    updatedAt: ts,
   }
 }
 
@@ -235,7 +245,7 @@ function parseTaskPayload(row: TaskQueryResult): Record<string, unknown> | null 
 function parseTaskRow(key: StreamUnlockKey, row: TaskQueryResult): StreamUnlockView | null {
   const payload = parseTaskPayload(row)
   if (!payload) return null
-  return normalizePayload(key, payload)
+  return normalizePayload(key, payload, row.timestamp)
 }
 
 function mergeViews(next: Map<string, StreamUnlockView[]>, uuid: string, views: StreamUnlockView[]) {
@@ -251,25 +261,60 @@ function mergeViews(next: Map<string, StreamUnlockView[]>, uuid: string, views: 
   next.set(uuid, current)
 }
 
-async function loadFromRoute(base: string, next: Map<string, StreamUnlockView[]>) {
-  const r = await fetch(base + ROUTE, { cache: 'no-store' })
-  if (r.status === 401 || r.status === 403) return false
-  if (!r.ok) throw new Error(`stream-unlock route ${r.status}`)
-
-  const d = (await r.json()) as WorkerResultsPayload
-  if (!d?.ok || !Array.isArray(d.agents)) return true
-
-  for (const agent of d.agents) {
-    if (!agent?.uuid) continue
-    const views = extractViews(agent)
-    if (views.length) mergeViews(next, agent.uuid, views)
+function viewsEqual(a: StreamUnlockView[] | undefined, b: StreamUnlockView[]): boolean {
+  if (!a || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (
+      x.key !== y.key ||
+      x.status !== y.status ||
+      x.region !== y.region ||
+      x.message !== y.message ||
+      x.hasV6 !== y.hasV6 ||
+      x.updatedAt !== y.updatedAt
+    ) {
+      return false
+    }
   }
-
   return true
 }
 
-function latestByUuid(rows: TaskQueryResult[]) {
+async function loadFromRoute(
+  base: string,
+  next: Map<string, StreamUnlockView[]>,
+  parentSignal?: AbortSignal,
+) {
+  const ac = new AbortController()
+  const onParentAbort = () => ac.abort()
+  if (parentSignal) {
+    if (parentSignal.aborted) ac.abort()
+    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  }
+  const timer = setTimeout(() => ac.abort(), HTTP_TIMEOUT_MS)
+  try {
+    const r = await fetch(base + ROUTE, { cache: 'no-store', signal: ac.signal })
+    if (r.status === 401 || r.status === 403) return false
+    if (!r.ok) throw new Error(`stream-unlock route ${r.status}`)
+
+    const d = (await r.json()) as WorkerResultsPayload
+    if (!d?.ok || !Array.isArray(d.agents)) return true
+
+    for (const agent of d.agents) {
+      if (!agent?.uuid) continue
+      const views = extractViews(agent)
+      if (views.length) mergeViews(next, agent.uuid, views)
+    }
+    return true
+  } finally {
+    clearTimeout(timer)
+    parentSignal?.removeEventListener('abort', onParentAbort)
+  }
+}
+
+function latestByUuid(rows: TaskQueryResult[] | undefined) {
   const latest = new Map<string, TaskQueryResult>()
+  if (!Array.isArray(rows)) return latest
   for (const row of rows) {
     if (!row?.uuid) continue
     const prev = latest.get(row.uuid)
@@ -279,7 +324,7 @@ function latestByUuid(rows: TaskQueryResult[]) {
 }
 
 async function queryLatestByUuid(
-  client: BackendPool['entries'][number]['client'],
+  client: PoolEntry['client'],
   cronSource: string,
   since: number,
 ) {
@@ -299,19 +344,38 @@ async function queryLatestByUuid(
 async function loadFromTaskQuery(
   tokens: TokenWithBase[],
   perBase: Map<string, Map<string, StreamUnlockView[]>>,
-  onPool?: (pool: BackendPool | null) => void,
+  existingPool?: BackendPool | null,
+  onTempPool?: (pool: BackendPool | null) => void,
 ): Promise<boolean> {
   if (!tokens.length) return false
 
-  const pool = new BackendPool(tokens)
-  onPool?.(pool)
+  // 优先复用 useNodes 已建立的长连接池,避免每 60s 重复建连/断连 WebSocket
+  const targets: { entry: PoolEntry; base: string }[] = []
+  const missingTokens: TokenWithBase[] = []
+
+  for (const token of tokens) {
+    const shared = existingPool?.entries.find(
+      e => e.backendUrl === token.backend_url && e.name === token.name,
+    )
+    if (shared) targets.push({ entry: shared, base: token.__base })
+    else missingTokens.push(token)
+  }
+
+  let tempPool: BackendPool | null = null
+  if (missingTokens.length) {
+    tempPool = new BackendPool(missingTokens)
+    onTempPool?.(tempPool)
+    tempPool.entries.forEach((entry, idx) => {
+      targets.push({ entry, base: missingTokens[idx].__base })
+    })
+  }
+
   const since = Date.now() - QUERY_LOOKBACK_MS
   let updated = false
 
   try {
     await Promise.allSettled(
-      pool.entries.map(async (entry, idx) => {
-        const base = tokens[idx]?.__base
+      targets.map(async ({ entry, base }) => {
         const results = await Promise.allSettled([
           queryLatestByUuid(entry.client, 'YouTube IPv4', since),
           queryLatestByUuid(entry.client, 'Netflix IPv4', since),
@@ -346,17 +410,14 @@ async function loadFromTaskQuery(
             const view = parseTaskRow('stream_unlock_youtube_ipv4', yt4)
             if (view) views.push(view)
           }
-
           if (nf4) {
             const view = parseTaskRow('stream_unlock_netflix_ipv4', nf4)
             if (view) views.push(view)
           }
-
           if (yt6) {
             const view = parseTaskRow('stream_unlock_youtube_ipv6', yt6)
             if (view) views.push(view)
           }
-
           if (nf6) {
             const view = parseTaskRow('stream_unlock_netflix_ipv6', nf6)
             if (view) views.push(view)
@@ -375,14 +436,19 @@ async function loadFromTaskQuery(
       }),
     )
   } finally {
-    onPool?.(null)
-    pool.close()
+    if (tempPool) {
+      onTempPool?.(null)
+      tempPool.close()
+    }
   }
 
   return updated
 }
 
-export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamUnlockView[]> {
+export function useStreamUnlocks(
+  config: SiteConfig | null,
+  existingPool?: BackendPool | null,
+): Map<string, StreamUnlockView[]> {
   const [map, setMap] = useState<Map<string, StreamUnlockView[]>>(new Map())
 
   useEffect(() => {
@@ -404,7 +470,8 @@ export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamU
     let stopped = false
     let loading = false
     let lastLoadAt = 0
-    let activePool: BackendPool | null = null
+    let activeTempPool: BackendPool | null = null
+    const lifecycleAc = new AbortController()
     const perBase = new Map<string, Map<string, StreamUnlockView[]>>()
 
     const load = async () => {
@@ -419,7 +486,7 @@ export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamU
           [...bases].map(async base => {
             try {
               const baseMap = new Map<string, StreamUnlockView[]>()
-              const ok = await loadFromRoute(base, baseMap)
+              const ok = await loadFromRoute(base, baseMap, lifecycleAc.signal)
               if (!ok) {
                 fallbackBases.add(base)
               } else {
@@ -427,7 +494,7 @@ export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamU
                 updated = true
               }
             } catch {
-              fallbackBases.add(base)
+              if (!stopped) fallbackBases.add(base)
             }
           }),
         )
@@ -437,7 +504,12 @@ export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamU
         const fallbackTokens = tokens.filter(token => fallbackBases.has(token.__base))
         if (fallbackTokens.length) {
           try {
-            const fbUpdated = await loadFromTaskQuery(fallbackTokens, perBase, p => { activePool = p })
+            const fbUpdated = await loadFromTaskQuery(
+              fallbackTokens,
+              perBase,
+              existingPool,
+              p => { activeTempPool = p },
+            )
             if (fbUpdated) updated = true
           } catch {
             // task_query fallback 失败时保留已有 route/缓存数据
@@ -445,12 +517,26 @@ export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamU
         }
 
         if (!stopped && updated) {
-          const next = new Map<string, StreamUnlockView[]>()
+          const merged = new Map<string, StreamUnlockView[]>()
           for (const baseMap of perBase.values()) {
-            for (const [uuid, views] of baseMap) mergeViews(next, uuid, views)
+            for (const [uuid, views] of baseMap) mergeViews(merged, uuid, views)
           }
-          for (const [uuid, views] of next) next.set(uuid, filterDeadIpv6(views))
-          setMap(next)
+          for (const [uuid, views] of merged) merged.set(uuid, filterDeadIpv6(views))
+
+          setMap(prev => {
+            let changed = prev.size !== merged.size
+            const next = new Map<string, StreamUnlockView[]>()
+            for (const [uuid, views] of merged) {
+              const prevViews = prev.get(uuid)
+              if (viewsEqual(prevViews, views)) {
+                next.set(uuid, prevViews!)
+              } else {
+                changed = true
+                next.set(uuid, views)
+              }
+            }
+            return changed ? next : prev
+          })
         }
       } finally {
         loading = false
@@ -468,12 +554,13 @@ export function useStreamUnlocks(config: SiteConfig | null): Map<string, StreamU
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
+      lifecycleAc.abort()
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
-      activePool?.close()
-      activePool = null
+      activeTempPool?.close()
+      activeTempPool = null
     }
-  }, [config])
+  }, [config, existingPool])
 
   return map
 }

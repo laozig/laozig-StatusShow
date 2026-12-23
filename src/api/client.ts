@@ -1,5 +1,6 @@
 const CONNECT_TIMEOUT_MS = 8000
-const RECONNECT_DELAY_MS = 2000
+const RECONNECT_BASE_MS = 2000
+const RECONNECT_MAX_MS = 15000
 const CALL_TIMEOUT_MS = 10000
 
 const DEBUG = import.meta.env.DEV
@@ -12,6 +13,8 @@ const warn = (name: string, ...args: unknown[]) => {
 
 let seq = 0
 const nextId = () => `${++seq}-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
+
+export type RpcState = 'connecting' | 'open' | 'reconnecting' | 'closed'
 
 interface Pending {
   method: string
@@ -29,6 +32,9 @@ export class RpcClient {
   private pending = new Map<string, Pending>()
   private outbox: { id: string; payload: string }[] = []
   private closed = false
+  private retryAttempt = 0
+  private _state: RpcState = 'connecting'
+  private stateListeners = new Set<(state: RpcState) => void>()
   private connectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private failInitial: ((msg: string) => void) | null = null
@@ -60,6 +66,25 @@ export class RpcClient {
     this.opened.catch(() => {})
   }
 
+  get state(): RpcState {
+    return this._state
+  }
+
+  get isOpen(): boolean {
+    return !this.closed && this.ws?.readyState === WebSocket.OPEN
+  }
+
+  onStateChange(cb: (state: RpcState) => void): () => void {
+    this.stateListeners.add(cb)
+    return () => { this.stateListeners.delete(cb) }
+  }
+
+  private setState(next: RpcState) {
+    if (this._state === next) return
+    this._state = next
+    for (const cb of this.stateListeners) cb(next)
+  }
+
   private clearTimers() {
     if (this.connectTimer != null) {
       clearTimeout(this.connectTimer)
@@ -71,21 +96,58 @@ export class RpcClient {
     }
   }
 
+  private rejectOutbox(reason: string) {
+    if (!this.outbox.length) return
+    const queued = this.outbox
+    this.outbox = []
+    for (const m of queued) {
+      const p = this.pending.get(m.id)
+      if (!p) continue
+      this.pending.delete(m.id)
+      clearTimeout(p.timer)
+      p.reject(new Error(reason))
+    }
+  }
+
+  private scheduleReconnect(ok: () => void, fail: (msg: string) => void) {
+    if (this.closed) return
+    this.setState('reconnecting')
+    const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * Math.pow(2, this.retryAttempt))
+    const jitter = Math.round(base * (0.15 * Math.random()))
+    const delay = base + jitter
+    this.retryAttempt = Math.min(this.retryAttempt + 1, 5)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.connect(ok, fail)
+    }, delay)
+  }
+
   private connect(ok: () => void, fail: (msg: string) => void) {
     if (this.closed) return
     this.clearTimers()
     const t0 = performance.now()
     log(this.name, 'connecting →', this.url)
 
-    const ws = new WebSocket(this.url)
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(this.url)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      warn(this.name, 'invalid ws url / security error:', msg)
+      this.setState('closed')
+      fail(`无效后端地址 ${this.url}: ${msg}`)
+      this.rejectOutbox(`无效后端地址 ${this.url}`)
+      return
+    }
     this.ws = ws
     let opened = false
 
     this.connectTimer = setTimeout(() => {
       if (this.ws !== ws || opened) return
       this.connectTimer = null
-      ws.close()
+      try { ws.close() } catch { /* ignore */ }
       fail(`连接 ${this.url} 超时`)
+      this.rejectOutbox(`连接 ${this.url} 超时`)
     }, CONNECT_TIMEOUT_MS)
 
     ws.onopen = () => {
@@ -94,10 +156,12 @@ export class RpcClient {
         return
       }
       opened = true
+      this.retryAttempt = 0
       if (this.connectTimer != null) {
         clearTimeout(this.connectTimer)
         this.connectTimer = null
       }
+      this.setState('open')
       log(this.name, `open in ${(performance.now() - t0).toFixed(0)}ms (flush ${this.outbox.length})`)
       ok()
       // 首次连接曾失败会让 opened 永久 reject,这里用已兑现的 Promise 覆盖,确保重连后 call 可用
@@ -151,9 +215,10 @@ export class RpcClient {
       if (!opened) {
         warn(this.name, `close before open code=${ev.code}`)
         fail(`无法连接 ${this.url}`)
+        // 重连失败时立即释放排队请求，避免上游轮询干等 10s 超时
+        this.rejectOutbox(`无法连接 ${this.url}`)
       } else {
         log(this.name, `close code=${ev.code} pending=${this.pending.size}`)
-        // 已发送但未收到响应的在途请求立刻失败，避免调用方白等 10-20s 超时
         const queuedIds = new Set(this.outbox.map(m => m.id))
         for (const [id, p] of [...this.pending.entries()]) {
           if (queuedIds.has(id)) continue
@@ -163,10 +228,7 @@ export class RpcClient {
         }
       }
       if (!this.closed) {
-        this.reconnectTimer = setTimeout(() => {
-          this.reconnectTimer = null
-          this.connect(ok, fail)
-        }, RECONNECT_DELAY_MS)
+        this.scheduleReconnect(ok, fail)
       }
     }
 
@@ -183,6 +245,13 @@ export class RpcClient {
     if (this.closed) throw new Error('connection closed')
     await this.opened
     if (this.closed) throw new Error('connection closed')
+
+    const queued = this.ws?.readyState !== WebSocket.OPEN
+    // 若连接已经断开并处于重连状态，立即失败，避免把 2s 轮询堆积进 outbox 拖慢全局
+    if (queued && this._state === 'reconnecting') {
+      throw new Error(`连接 ${this.url} 重连中`)
+    }
+
     const id = nextId()
     const payload = JSON.stringify({
       jsonrpc: '2.0',
@@ -190,7 +259,6 @@ export class RpcClient {
       params: { token: this.token, ...params },
       id,
     })
-    const queued = this.ws?.readyState !== WebSocket.OPEN
     log(this.name, `→ ${method} ${queued ? '(queued)' : ''} ${payload.length}B`)
 
     return new Promise<T>((resolve, reject) => {
@@ -223,6 +291,7 @@ export class RpcClient {
 
   close() {
     this.closed = true
+    this.setState('closed')
     this.clearTimers()
     this.failInitial?.('connection closed')
     for (const p of this.pending.values()) {
@@ -231,6 +300,7 @@ export class RpcClient {
     }
     this.pending.clear()
     this.outbox = []
+    this.stateListeners.clear()
     const ws = this.ws
     this.ws = null
     ws?.close()

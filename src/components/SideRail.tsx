@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useState, type ComponentType } from 'react'
+import { memo, useEffect, useState, type ComponentType } from 'react'
 import { Activity, ArrowDownUp, Server, Globe } from 'lucide-react'
-import { deriveUsage } from '../utils/derive'
 import { bytes } from '../utils/format'
 import { cn } from '../utils/cn'
 import { useAppearance } from '../hooks/useAppearance'
-import type { Node } from '../types'
+import { useMediaQuery } from '../hooks/useMediaQuery'
+import type { FleetStats } from '../utils/fleet'
+import type { PoolConnectionState } from '../api/pool'
 
-function useClock() {
+function useClock(enabled: boolean) {
   const [t, setT] = useState(() => new Date())
   useEffect(() => {
+    if (!enabled) return
     let hidden = document.visibilityState !== 'visible'
     const onVisible = () => {
       hidden = document.visibilityState !== 'visible'
@@ -23,43 +25,42 @@ function useClock() {
       clearInterval(id)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [])
+  }, [enabled])
   return t
+}
+
+const RAIL_CONN: Record<PoolConnectionState, { label: string; cls: string }> = {
+  connected: { label: 'LIVE', cls: 'text-emerald-600 dark:text-emerald-400' },
+  degraded: { label: '降级', cls: 'text-amber-600 dark:text-amber-400' },
+  reconnecting: { label: '重连', cls: 'text-rose-600 dark:text-rose-400' },
+  connecting: { label: '连接', cls: 'text-sky-600 dark:text-sky-400' },
 }
 
 /**
  * 超宽屏(≥1750px)两侧空白处的装饰 + 实时迷你信息。
- * 窄屏完全隐藏,固定定位贴边,不抢占内容区。
+ * 窄屏完全不挂载 DOM 与 1s 时钟定时器，零运行时开销。
  */
-export function SideRail({ nodes }: { nodes: Map<string, Node> }) {
-  const clock = useClock()
+export const SideRail = memo(function SideRail({
+  stats,
+  connectionState = 'connected',
+}: {
+  stats: FleetStats
+  connectionState?: PoolConnectionState
+}) {
+  const wide = useMediaQuery('(min-width: 1750px)')
   const { preset } = useAppearance()
+  const clock = useClock(wide && stats.total > 0)
+
+  if (!wide || stats.total === 0) return null
+
   const antique = preset === 'antique'
-
-  const stats = useMemo(() => {
-    let total = 0, online = 0, net = 0
-    const countries = new Set<string>()
-    for (const n of nodes.values()) {
-      if (n.meta?.hidden) continue
-      total++
-      if (n.online) {
-        online++
-        const u = deriveUsage(n)
-        net += (u.netIn || 0) + (u.netOut || 0)
-      }
-      const c = n.meta?.region?.trim().toUpperCase()
-      if (c && /^[A-Z]{2}$/.test(c)) countries.add(c)
-    }
-    return { total, online, net, countries: countries.size }
-  }, [nodes])
-
-  if (stats.total === 0) return null
+  const conn = RAIL_CONN[connectionState]
 
   return (
     <>
       {/* 左:竖排品牌 + 数据流线(古朴主题让位给左侧统计栏,隐藏)*/}
       {!antique && (
-        <div className="hidden min-[1750px]:flex fixed left-3 top-1/2 -translate-y-1/2 z-20 flex-col items-center gap-4 pointer-events-none select-none">
+        <div className="flex fixed left-3 top-1/2 -translate-y-1/2 z-20 flex-col items-center gap-4 pointer-events-none select-none">
           <div className="h-28 w-px bg-gradient-to-b from-transparent via-primary/60 to-transparent animate-pulse-glow" />
           <div
             className="text-[11px] font-mono tracking-[0.35em] text-muted-foreground/70 uppercase"
@@ -72,24 +73,26 @@ export function SideRail({ nodes }: { nodes: Map<string, Node> }) {
       )}
 
       {/* 实时迷你统计 + 时钟:默认贴右;古朴主题贴左(把右侧让给诗句)*/}
-      <div className={cn(
-        'hidden min-[1750px]:flex fixed top-1/2 -translate-y-1/2 z-20 flex-col gap-2 w-14',
-        antique ? 'left-3' : 'right-3',
-      )}>
+      <div
+        className={cn(
+          'flex fixed top-1/2 -translate-y-1/2 z-20 flex-col gap-2 w-14',
+          antique ? 'left-3' : 'right-3',
+        )}
+      >
         <RailStat icon={Server} value={String(stats.total)} label="节点" />
-        <RailStat icon={Activity} value={String(stats.online)} label="在线" tone="text-emerald-500" />
+        <RailStat icon={Activity} value={String(stats.online)} label="在线" tone="text-emerald-600 dark:text-emerald-400" />
         <RailStat icon={Globe} value={String(stats.countries)} label="地区" />
-        <RailStat icon={ArrowDownUp} value={bytes(stats.net)} label="/s" small />
+        <RailStat icon={ArrowDownUp} value={bytes(stats.netIn + stats.netOut)} label="/s" small />
         <div className="card-glass rounded-xl px-1 py-2 text-center">
           <div className="font-mono text-[10px] tabular-nums text-primary leading-tight">
             {clock.toLocaleTimeString('en-GB')}
           </div>
-          <div className="text-[8px] text-muted-foreground mt-0.5">LIVE</div>
+          <div className={cn('text-[8px] mt-0.5 font-medium', conn.cls)}>{conn.label}</div>
         </div>
       </div>
     </>
   )
-}
+})
 
 function RailStat({
   icon: Icon, value, label, tone, small,

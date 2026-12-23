@@ -9,14 +9,18 @@ const LABELS: Record<ThemeMode, string> = {
 }
 
 export function ThemeToggle() {
-  const { mode } = useAppearance()
+  const { mode, fixedSurface } = useAppearance()
+  const label = fixedSurface
+    ? `${LABELS[mode]}（当前预设固定${fixedSurface === 'dark' ? '深色' : '浅色'}）`
+    : LABELS[mode]
+
   return (
     <Button
       variant="outline"
       size="icon"
       onClick={cycleMode}
-      aria-label={LABELS[mode]}
-      title={LABELS[mode]}
+      aria-label={label}
+      title={label}
     >
       {mode === 'dark' && <Moon className="h-4 w-4" />}
       {mode === 'light' && <Sun className="h-4 w-4" />}

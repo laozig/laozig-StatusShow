@@ -19,31 +19,50 @@ export function useToast() {
   return useContext(ToastContext)
 }
 
+let toastSeq = 0
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
-  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
+  const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
 
-  // ⚡ 组件卸载时清除所有待执行的 auto-dismiss 定时器
   useEffect(() => {
     return () => {
-      for (const t of timersRef.current) clearTimeout(t)
+      for (const timer of timersRef.current.values()) clearTimeout(timer)
       timersRef.current.clear()
     }
   }, [])
 
-  const addToast = useCallback((t: Omit<Toast, 'id'>) => {
-    const id = Date.now() + Math.random()
-    setToasts(prev => [...prev.slice(-4), { ...t, id }])
-    const timer = setTimeout(() => {
-      timersRef.current.delete(timer)
-      setToasts(prev => prev.filter(x => x.id !== id))
-    }, 5000)
-    timersRef.current.add(timer)
+  const remove = useCallback((id: number) => {
+    const timer = timersRef.current.get(id)
+    if (timer != null) {
+      clearTimeout(timer)
+      timersRef.current.delete(id)
+    }
+    setToasts(prev => prev.filter(x => x.id !== id))
   }, [])
 
-  const remove = (id: number) => {
-    setToasts(prev => prev.filter(x => x.id !== id))
-  }
+  const addToast = useCallback((t: Omit<Toast, 'id'>) => {
+    const id = ++toastSeq
+    setToasts(prev => {
+      const next = [...prev, { ...t, id }]
+      while (next.length > 5) {
+        const evicted = next.shift()
+        if (evicted) {
+          const timer = timersRef.current.get(evicted.id)
+          if (timer != null) {
+            clearTimeout(timer)
+            timersRef.current.delete(evicted.id)
+          }
+        }
+      }
+      return next
+    })
+    const timer = setTimeout(() => {
+      timersRef.current.delete(id)
+      setToasts(prev => prev.filter(x => x.id !== id))
+    }, 5000)
+    timersRef.current.set(id, timer)
+  }, [])
 
   const icons = {
     success: <Wifi className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />,
@@ -62,12 +81,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ addToast }}>
       {children}
-      <div className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-xs">
+      <div
+        role="region"
+        aria-live="polite"
+        aria-label="通知"
+        className="fixed top-16 right-4 z-[100] flex flex-col gap-2 max-w-[min(20rem,calc(100vw-2rem))] pointer-events-none"
+      >
         {toasts.map(t => (
           <div
             key={t.id}
             className={cn(
-              'bg-popover/95 backdrop-blur-xl text-popover-foreground shadow-lg rounded-lg px-3 py-2.5 flex items-start gap-2 animate-slide-up border',
+              'pointer-events-auto bg-popover/95 backdrop-blur-xl text-popover-foreground shadow-lg rounded-lg px-3 py-2.5 flex items-start gap-2 animate-slide-up border',
               bgColors[t.type],
             )}
           >
@@ -79,10 +103,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               )}
             </div>
             <button
+              type="button"
               onClick={() => remove(t.id)}
-              className="shrink-0 p-0.5 hover:opacity-60 transition-opacity"
+              aria-label="关闭通知"
+              className="shrink-0 p-1 -m-0.5 rounded hover:bg-muted/60 hover:opacity-80 transition-opacity"
             >
-              <X className="h-3 w-3" />
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
         ))}

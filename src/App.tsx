@@ -1,10 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Loader2 } from 'lucide-react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from './components/ui/alert'
+import { Button } from './components/ui/button'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { useConfig } from './hooks/useConfig'
 import { useNodes } from './hooks/useNodes'
 import { useTrafficBilling } from './hooks/useTrafficBilling'
 import { useStreamUnlocks, type StreamUnlockView } from './hooks/useStreamUnlocks'
+import { useExchangeRates } from './hooks/useExchangeRates'
 import { Background } from './components/Background'
 import { Navbar } from './components/Navbar'
 import { Footer } from './components/Footer'
@@ -30,19 +33,22 @@ import { ScrollTop } from './components/ScrollTop'
 import { UpdateNotice } from './components/UpdateNotice'
 import { useAppearance, setAppearanceDefaults, cycleMode } from './hooks/useAppearance'
 import { usePins, togglePin } from './hooks/usePins'
-
-const WorldMap = lazy(() =>
-  import('./components/WorldMap').then(m => ({ default: m.WorldMap })),
-)
-const NodeDetail = lazy(() =>
-  import('./components/NodeDetail').then(m => ({ default: m.NodeDetail })),
-)
-const BillingPage = lazy(() =>
-  import('./components/BillingPage').then(m => ({ default: m.BillingPage })),
-)
-import { deriveUsage, displayName } from './utils/derive'
+import { lazyWithRetry } from './utils/lazyWithRetry'
+import { computeFleetStats } from './utils/fleet'
+import { cn } from './utils/cn'
+import { cpuLabel, deriveUsage, displayName, osLabel, virtLabel } from './utils/derive'
 import { toUSD } from './utils/currency'
 import type { Node, Sort, View } from './types'
+
+const WorldMap = lazyWithRetry(() =>
+  import('./components/WorldMap').then(m => ({ default: m.WorldMap })),
+)
+const NodeDetail = lazyWithRetry(() =>
+  import('./components/NodeDetail').then(m => ({ default: m.NodeDetail })),
+)
+const BillingPage = lazyWithRetry(() =>
+  import('./components/BillingPage').then(m => ({ default: m.BillingPage })),
+)
 
 const DEFAULT_LOGO = `${import.meta.env.BASE_URL}logo.png`
 const VIEW_KEY = 'nodeget.view'
@@ -50,6 +56,7 @@ const SORT_KEY = 'nodeget.sort'
 const VALID_SORTS = new Set<Sort>([
   'default', 'name', 'region', 'cpu', 'mem', 'disk', 'netIn', 'netOut', 'uptime', 'price',
 ])
+const USAGE_SORTS = new Set<Sort>(['cpu', 'mem', 'disk', 'netIn', 'netOut', 'uptime'])
 // 共享空数组：避免每次渲染对无解锁数据的节点新建 []，从而破坏 NodeCard 的 memo
 const NO_UNLOCKS: StreamUnlockView[] = []
 
@@ -84,8 +91,10 @@ const num = (v?: number) => (Number.isFinite(v) ? (v as number) : -Infinity)
 function monthlyPriceUsd(n: Node): number {
   const p = n.meta?.price
   if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0) return -Infinity
-  const cycle = n.meta?.priceCycle && n.meta.priceCycle > 0 ? n.meta.priceCycle : 30
-  return (toUSD(p, n.meta?.priceUnit) / cycle) * 30
+  const usd = toUSD(p, n.meta?.priceUnit)
+  const cycle = n.meta?.priceCycle
+  if (cycle != null && cycle <= 0) return usd / 12
+  return (usd / (cycle && cycle > 0 ? cycle : 30)) * 30
 }
 
 function toBool(v: unknown, fallback = true): boolean {
@@ -94,11 +103,23 @@ function toBool(v: unknown, fallback = true): boolean {
   return fallback
 }
 
+function ModalFallback() {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground font-mono">
+        <Loader2 className="h-5 w-5 animate-spin text-primary" />
+        加载中…
+      </div>
+    </div>
+  )
+}
+
 function AppInner() {
   const { config, error: configError } = useConfig()
-  const { nodes, errors, loading, pool } = useNodes(config)
+  const { nodes, errors, loading, pool, now, connectionState, retry } = useNodes(config)
   const billing = useTrafficBilling(config)
-  const streamUnlocks = useStreamUnlocks(config)
+  const streamUnlocks = useStreamUnlocks(config, pool)
+  const fx = useExchangeRates()
 
   const [view, setView] = useState<View>(initialView)
   const [sort, setSort] = useState<Sort>(initialSort)
@@ -156,38 +177,119 @@ function AppInner() {
     const target = selected ? `#${encodeURIComponent(selected)}` : ''
     if (window.location.hash === target) return
     if (selected) {
-      window.location.hash = encodeURIComponent(selected)
+      // 若当前 hash 解码后已经是同一节点(仅编码形式不同),用 replaceState 规范化,避免污染历史记录
+      if (readHash() === selected) {
+        history.replaceState(null, '', window.location.pathname + window.location.search + target)
+      } else {
+        window.location.hash = encodeURIComponent(selected)
+      }
     } else {
       history.replaceState(null, '', window.location.pathname + window.location.search)
     }
   }, [selected])
 
-  // Keyboard shortcuts
+  // 稳定回调,避免 Navbar / ContextMenu / KeyboardShortcuts / 弹窗因内联函数失效
   const toggleSearch = useCallback(() => {
     searchFocusRef.current?.()
   }, [])
 
-  const selectedNode = selected ? nodes.get(selected) || null : null
+  const openNode = useCallback((uuid: string) => {
+    setShowBilling(false)
+    setSelected(uuid)
+  }, [])
+
+  const closeNode = useCallback(() => setSelected(null), [])
+
+  const openBilling = useCallback(() => {
+    setSelected(null)
+    setShowBilling(true)
+  }, [])
+
+  const closeBilling = useCallback(() => setShowBilling(false), [])
+
+  const openTheme = useCallback(() => setThemeOpen(true), [])
+  const closeTheme = useCallback(() => setThemeOpen(false), [])
+
+  const toggleCompare = useCallback((uuid: string) => {
+    setCompareIds(prev =>
+      prev.includes(uuid)
+        ? prev.filter(id => id !== uuid)
+        : [...prev, uuid],
+    )
+  }, [])
+
+  const toggleCompareMode = useCallback(() => {
+    setCompareMode(m => !m)
+    setCompareIds([])
+  }, [])
+
+  const clearCompare = useCallback(() => setCompareIds([]), [])
+
+  const exitCompare = useCallback(() => {
+    setCompareMode(false)
+    setCompareIds([])
+  }, [])
+
+  const contextToggleCompare = useCallback((uuid: string) => {
+    setCompareMode(true)
+    toggleCompare(uuid)
+  }, [toggleCompare])
+
+  const refreshPage = useCallback(() => window.location.reload(), [])
+
+  const clearFilters = useCallback(() => {
+    setQuery('')
+    setActiveTag(null)
+    setActiveRegion(null)
+  }, [])
+
+  // 隐藏节点不可通过 URL hash 打开详情
+  const selectedNode = useMemo(() => {
+    if (!selected) return null
+    const n = nodes.get(selected)
+    return n && !n.meta?.hidden ? n : null
+  }, [selected, nodes])
+
+  // 清理已消失或被隐藏的对比节点
+  useEffect(() => {
+    if (!compareIds.length) return
+    setCompareIds(prev => {
+      const next = prev.filter(id => {
+        const n = nodes.get(id)
+        return Boolean(n && !n.meta?.hidden)
+      })
+      return next.length === prev.length ? prev : next
+    })
+  }, [nodes, compareIds.length])
 
   useKeyboardShortcuts({
     onSearch: toggleSearch,
     onCycleTheme: cycleMode,
     onView: setView,
-    onThemePanel: () => setThemeOpen(true),
-    onBilling: () => setShowBilling(true),
+    onThemePanel: openTheme,
+    onBilling: openBilling,
     modalOpen: Boolean(selectedNode || showBilling || themeOpen),
   })
 
-  // Auto-filter cleanup
+  // 单次聚合全局统计,供 GlobalStatusBar / NetworkGauge / BandwidthChart / LiveTicker / SideRail 共享
+  const fleetStats = useMemo(() => computeFleetStats(nodes), [nodes])
+
+  // 内容稳定化 tags & regions 引用,避免每次 2s 轮询触发筛选栏重渲染
+  const prevTagsRef = useRef<string[]>([])
   const allTags = useMemo(() => {
     const set = new Set<string>()
     for (const n of nodes.values()) {
       if (n.meta?.hidden) continue
       for (const t of n.meta?.tags ?? []) set.add(t)
     }
-    return [...set].sort()
+    const next = [...set].sort()
+    const prev = prevTagsRef.current
+    if (prev.length === next.length && prev.every((v, i) => v === next[i])) return prev
+    prevTagsRef.current = next
+    return next
   }, [nodes])
 
+  const prevRegionsRef = useRef<{ list: { code: string; count: number }[]; total: number }>({ list: [], total: 0 })
   const regions = useMemo(() => {
     const map = new Map<string, number>()
     let total = 0
@@ -201,11 +303,23 @@ function AppInner() {
     const list = [...map.entries()]
       .map(([code, count]) => ({ code, count }))
       .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code))
-    return { list, total }
+    const prev = prevRegionsRef.current
+    if (
+      prev.total === total &&
+      prev.list.length === list.length &&
+      prev.list.every((r, i) => r.code === list[i].code && r.count === list[i].count)
+    ) {
+      return prev
+    }
+    const next = { list, total }
+    prevRegionsRef.current = next
+    return next
   }, [nodes])
 
   useEffect(() => { if (activeTag && !allTags.includes(activeTag)) setActiveTag(null) }, [allTags, activeTag])
   useEffect(() => { if (activeRegion && !regions.list.some(r => r.code === activeRegion)) setActiveRegion(null) }, [regions, activeRegion])
+
+  const priceFxVersion = sort === 'price' ? fx.version : 0
 
   const list = useMemo(() => {
     let arr = [...nodes.values()].filter(n => !n.meta?.hidden)
@@ -216,15 +330,26 @@ function AppInner() {
     if (q) {
       arr = arr.filter(n => {
         const hay = [
-          n.uuid, n.source, n.meta?.name, n.meta?.region, n.meta?.virtualization,
-          n.static?.system?.system_host_name, n.static?.system?.system_name,
+          n.uuid,
+          n.source,
+          n.meta?.name,
+          n.meta?.region,
+          n.meta?.virtualization,
+          n.static?.system?.system_host_name,
+          n.static?.system?.system_name,
+          osLabel(n),
+          virtLabel(n),
+          cpuLabel(n),
           ...(n.meta?.tags ?? []),
         ].filter(Boolean).join(' ').toLowerCase()
         return hay.includes(q)
       })
     }
 
-    const rank = new Map(regions.list.map((r, i) => [r.code, i]))
+    const rank = sort === 'region' ? new Map(regions.list.map((r, i) => [r.code, i])) : null
+    const usageMap = USAGE_SORTS.has(sort)
+      ? new Map(arr.map(n => [n.uuid, deriveUsage(n)]))
+      : null
 
     return arr.sort((a, b) => {
       // 置顶节点永远在前
@@ -232,34 +357,29 @@ function AppInner() {
       const bp = pins.has(b.uuid) ? 0 : 1
       if (ap !== bp) return ap - bp
       if (a.online !== b.online) return a.online ? -1 : 1
-      const ua = deriveUsage(a)
-      const ub = deriveUsage(b)
+
       let cmp = 0
-      if (sort === 'cpu') cmp = num(ub.cpu) - num(ua.cpu)
-      else if (sort === 'mem') cmp = num(ub.mem) - num(ua.mem)
-      else if (sort === 'disk') cmp = num(ub.disk) - num(ua.disk)
-      else if (sort === 'netIn') cmp = num(ub.netIn) - num(ua.netIn)
-      else if (sort === 'netOut') cmp = num(ub.netOut) - num(ua.netOut)
-      else if (sort === 'uptime') cmp = num(ub.uptime) - num(ua.uptime)
-      else if (sort === 'price') cmp = monthlyPriceUsd(b) - monthlyPriceUsd(a)
-      else if (sort === 'region') {
+      if (usageMap) {
+        const ua = usageMap.get(a.uuid)!
+        const ub = usageMap.get(b.uuid)!
+        if (sort === 'cpu') cmp = num(ub.cpu) - num(ua.cpu)
+        else if (sort === 'mem') cmp = num(ub.mem) - num(ua.mem)
+        else if (sort === 'disk') cmp = num(ub.disk) - num(ua.disk)
+        else if (sort === 'netIn') cmp = num(ub.netIn) - num(ua.netIn)
+        else if (sort === 'netOut') cmp = num(ub.netOut) - num(ua.netOut)
+        else if (sort === 'uptime') cmp = num(ub.uptime) - num(ua.uptime)
+      } else if (sort === 'price') {
+        cmp = monthlyPriceUsd(b) - monthlyPriceUsd(a)
+      } else if (sort === 'region' && rank) {
         const ar = rank.get(a.meta?.region?.trim().toUpperCase() || '') ?? Infinity
         const br = rank.get(b.meta?.region?.trim().toUpperCase() || '') ?? Infinity
         cmp = ar - br
+      } else if (sort === 'default') {
+        cmp = (a.meta?.order ?? 0) - (b.meta?.order ?? 0)
       }
-      else if (sort === 'default') cmp = (a.meta?.order ?? 0) - (b.meta?.order ?? 0)
       return cmp || displayName(a).localeCompare(displayName(b))
     })
-  }, [nodes, query, activeTag, activeRegion, sort, regions, pins])
-
-  // Compare toggle
-  const toggleCompare = useCallback((uuid: string) => {
-    setCompareIds(prev =>
-      prev.includes(uuid)
-        ? prev.filter(id => id !== uuid)
-        : [...prev, uuid]
-    )
-  }, [])
+  }, [nodes, query, activeTag, activeRegion, sort, regions, pins, priceFxVersion])
 
   if (configError) {
     return (
@@ -295,11 +415,11 @@ function AppInner() {
     <div className={`min-h-screen flex flex-col ${getDensityClass(density)}`} data-view={view}>
       <Background showParticles={showParticles} />
       <NodeStatusWatcher nodes={nodes} loading={loading} />
-      {hasVisibleNodes && <SideRail nodes={nodes} />}
+      {hasVisibleNodes && <SideRail stats={fleetStats} connectionState={connectionState} />}
 
       {announcement && <Announcement text={announcement} />}
 
-      {hasVisibleNodes && appearance.ticker && <LiveTicker nodes={nodes} />}
+      {hasVisibleNodes && appearance.ticker && <LiveTicker stats={fleetStats} />}
 
       <Navbar
         siteName={config.user_preferences.site_name || 'laozig 探针'}
@@ -313,21 +433,23 @@ function AppInner() {
         density={density}
         onDensityChange={setDensity}
         compareMode={compareMode}
-        onCompareModeChange={() => { setCompareMode(m => !m); setCompareIds([]) }}
-        onBilling={() => setShowBilling(true)}
-        onTheme={() => setThemeOpen(true)}
+        onCompareModeChange={toggleCompareMode}
+        onBilling={openBilling}
+        onTheme={openTheme}
         searchFocusRef={searchFocusRef}
       />
 
       <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-6 py-3 sm:py-6 space-y-3 sm:space-y-4">
         {/* Global Status Bar */}
-        {showDashboard && hasVisibleNodes && <GlobalStatusBar nodes={nodes} />}
+        {showDashboard && hasVisibleNodes && (
+          <GlobalStatusBar stats={fleetStats} connectionState={connectionState} />
+        )}
 
         {/* Network Gauge + Bandwidth Chart side by side */}
         {showDashboard && hasVisibleNodes && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <NetworkGauge nodes={nodes} />
-            <BandwidthChart nodes={nodes} />
+            <NetworkGauge stats={fleetStats} />
+            <BandwidthChart stats={fleetStats} />
           </div>
         )}
 
@@ -335,8 +457,15 @@ function AppInner() {
         <IpCard />
 
         {/* Compare Bar */}
-        {compareMode && (
-          <NodeCompareBar nodes={nodes} selected={compareIds} onToggle={toggleCompare} onClear={() => setCompareIds([])} />
+        {(compareMode || compareIds.length > 0) && (
+          <NodeCompareBar
+            nodes={nodes}
+            selected={compareIds}
+            compareMode={compareMode}
+            onToggle={toggleCompare}
+            onClear={clearCompare}
+            onExit={exitCompare}
+          />
         )}
 
         {/* Compare Panel */}
@@ -347,6 +476,29 @@ function AppInner() {
         {/* Filters */}
         {hasVisibleNodes && <RegionFilter regions={regions.list} total={regions.total} active={activeRegion} onChange={setActiveRegion} />}
         {hasVisibleNodes && <TagFilter tags={allTags} active={activeTag} onChange={setActiveTag} />}
+
+        {/* Errors: 置顶显著提示并支持手动重试 */}
+        {hasErrors && (
+          <Alert variant="warning">
+            <AlertTriangle className="h-4 w-4" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <AlertTitle className="mb-0">{errors.length} 个后端连接异常</AlertTitle>
+              <Button variant="outline" size="sm" onClick={retry} className="h-7 gap-1.5 text-xs">
+                <RefreshCw className="h-3 w-3" />
+                重试连接
+              </Button>
+            </div>
+            <AlertDescription>
+              <ul className="list-disc pl-5 space-y-1 mt-2">
+                {errors.map((e, i) => (
+                  <li key={`${e.source}-${i}`}>
+                    <b>{e.source}</b>：{e.error instanceof Error ? e.error.message : String(e.error)}
+                  </li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
 
         {/* Loading */}
         {initialLoading && !hasErrors && (
@@ -360,106 +512,135 @@ function AppInner() {
         )}
 
         {!initialLoading && empty && (
-          <div className="py-20 text-center text-muted-foreground">
-            {filterActive ? '没有匹配当前筛选条件的节点' : '暂无节点'}
+          <div className="py-20 text-center text-muted-foreground space-y-3">
+            <div>{filterActive ? '没有匹配当前筛选条件的节点' : '暂无节点'}</div>
+            {filterActive && (
+              <Button variant="outline" size="sm" onClick={clearFilters}>
+                清除筛选
+              </Button>
+            )}
           </div>
         )}
 
         {/* Cards View */}
         {!empty && view === 'cards' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 stagger-children">
-            {list.map(n => (
-              <div key={n.uuid} className="animate-slide-up relative">
-                {compareMode && (
-                  <button
-                    type="button"
-                    aria-label={compareIds.includes(n.uuid) ? '取消对比' : '加入对比'}
-                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleCompare(n.uuid) }}
-                    className={`absolute -top-2 -right-2 z-10 w-6 h-6 rounded-full border-2 shadow-sm flex items-center justify-center text-[11px] font-bold transition-colors ${
-                      compareIds.includes(n.uuid)
-                        ? 'bg-primary border-primary text-primary-foreground'
-                        : 'border-border bg-background/95 hover:border-primary/60'
-                    }`}
-                  >
-                    {compareIds.includes(n.uuid) ? '✓' : '+'}
-                  </button>
-                )}
-                <NodeCard
-                  node={n}
-                  cardStyle={cardStyle}
-                  showPrice={showPrice}
-                  showExpire={showExpire}
-                  billing={billing.get(n.uuid)}
-                  unlocks={streamUnlocks.get(n.uuid) ?? NO_UNLOCKS}
-                />
-              </div>
-            ))}
+          <div className="node-card-grid grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 stagger-children">
+            {list.map(n => {
+              const selectedCompare = compareIds.includes(n.uuid)
+              return (
+                <div
+                  key={n.uuid}
+                  className={cn(
+                    'animate-slide-up relative rounded-[var(--radius)]',
+                    compareMode && selectedCompare && 'ring-2 ring-primary ring-offset-2 ring-offset-background',
+                  )}
+                  onClickCapture={
+                    compareMode
+                      ? e => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          toggleCompare(n.uuid)
+                        }
+                      : undefined
+                  }
+                >
+                  {compareMode && (
+                    <button
+                      type="button"
+                      aria-pressed={selectedCompare}
+                      aria-label={selectedCompare ? '取消对比' : '加入对比'}
+                      onClick={e => { e.preventDefault(); e.stopPropagation(); toggleCompare(n.uuid) }}
+                      className={`absolute -top-2 -right-2 z-10 w-6 h-6 rounded-full border-2 shadow-sm flex items-center justify-center text-[11px] font-bold transition-colors ${
+                        selectedCompare
+                          ? 'bg-primary border-primary text-primary-foreground'
+                          : 'border-border bg-background/95 hover:border-primary/60'
+                      }`}
+                    >
+                      {selectedCompare ? '✓' : '+'}
+                    </button>
+                  )}
+                  <NodeCard
+                    node={n}
+                    pinned={pins.has(n.uuid)}
+                    now={now}
+                    cardStyle={cardStyle}
+                    showPrice={showPrice}
+                    showExpire={showExpire}
+                    billing={billing.get(n.uuid)}
+                    unlocks={streamUnlocks.get(n.uuid) ?? NO_UNLOCKS}
+                  />
+                </div>
+              )
+            })}
           </div>
         )}
 
         {/* Table View */}
-        {!empty && view === 'table' && <NodeTable nodes={list} onOpen={setSelected} billing={billing} showPrice={showPrice} />}
+        {!empty && view === 'table' && (
+          <NodeTable
+            nodes={list}
+            onOpen={openNode}
+            billing={billing}
+            showPrice={showPrice}
+            now={now}
+            compareMode={compareMode}
+            compareIds={compareIds}
+            onToggleCompare={toggleCompare}
+          />
+        )}
 
         {/* Map View */}
         {!empty && view === 'map' && (
-          <Suspense fallback={
-            <div className="py-24 flex items-center justify-center text-sm text-muted-foreground">
-              <Loader2 className="h-5 w-5 animate-spin mr-2" /> 加载地图中…
-            </div>
-          }>
-            <WorldMap nodes={list} onOpen={setSelected} />
-          </Suspense>
-        )}
-
-        {/* Errors */}
-        {hasErrors && (
-          <Alert variant="warning">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertTitle>{errors.length} 个后端错误</AlertTitle>
-            <AlertDescription>
-              <ul className="list-disc pl-5 space-y-1 mt-2">
-                {errors.map((e, i) => (
-                  <li key={i}>
-                    <b>{e.source}</b>：{e.error instanceof Error ? e.error.message : String(e.error)}
-                  </li>
-                ))}
-              </ul>
-            </AlertDescription>
-          </Alert>
+          <ErrorBoundary compact>
+            <Suspense
+              fallback={
+                <div className="py-24 flex items-center justify-center text-sm text-muted-foreground">
+                  <Loader2 className="h-5 w-5 animate-spin mr-2" /> 加载地图中…
+                </div>
+              }
+            >
+              <WorldMap nodes={list} onOpen={openNode} />
+            </Suspense>
+          </ErrorBoundary>
         )}
       </main>
 
       <Footer text={config.user_preferences.footer} repo={config.repository} dist_page={config.dist_page} />
 
       {selectedNode && (
-        <Suspense fallback={null}>
-          <NodeDetail
-            node={selectedNode}
-            onClose={() => setSelected(null)}
-            showSource={(config.site_tokens?.length ?? 0) > 1}
-            pool={pool}
-            unlocks={streamUnlocks.get(selectedNode.uuid) ?? NO_UNLOCKS}
-          />
-        </Suspense>
+        <ErrorBoundary compact>
+          <Suspense fallback={<ModalFallback />}>
+            <NodeDetail
+              node={selectedNode}
+              onClose={closeNode}
+              showSource={(config.site_tokens?.length ?? 0) > 1}
+              pool={pool}
+              unlocks={streamUnlocks.get(selectedNode.uuid) ?? NO_UNLOCKS}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {showBilling && (
-        <Suspense fallback={null}>
-          <BillingPage nodes={nodes} onClose={() => setShowBilling(false)} />
-        </Suspense>
+        <ErrorBoundary compact>
+          <Suspense fallback={<ModalFallback />}>
+            <BillingPage nodes={nodes} onClose={closeBilling} />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
-      <ThemePanel open={themeOpen} onClose={() => setThemeOpen(false)} />
+      <ThemePanel open={themeOpen} onClose={closeTheme} />
 
       <ContextMenu
         nodes={nodes}
-        onOpenNode={setSelected}
-        onToggleCompare={(uuid) => { setCompareMode(true); toggleCompare(uuid) }}
+        compareIds={compareIds}
+        onOpenNode={openNode}
+        onToggleCompare={contextToggleCompare}
         onTogglePin={togglePin}
-        onTheme={() => setThemeOpen(true)}
-        onBilling={() => setShowBilling(true)}
+        onTheme={openTheme}
+        onBilling={openBilling}
         onSetView={setView}
-        onRefresh={() => window.location.reload()}
+        onRefresh={refreshPage}
       />
 
       <ScrollTop />

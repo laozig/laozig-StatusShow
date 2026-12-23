@@ -81,6 +81,7 @@ export interface HistorySample {
 export interface Node {
   uuid: string
   source: string
+  sourceId?: string
   online: boolean
   meta: NodeMeta
   static: StaticData

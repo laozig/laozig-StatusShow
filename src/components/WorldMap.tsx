@@ -1,12 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import * as echarts from 'echarts'
-import { AlertTriangle, ChevronRight, X } from 'lucide-react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import * as echarts from 'echarts/core'
+import { EffectScatterChart, ScatterChart } from 'echarts/charts'
+import { GeoComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+import { AlertTriangle, ChevronRight, RefreshCw, X } from 'lucide-react'
 import { Card } from './ui/card'
+import { Button } from './ui/button'
 import { Flag } from './Flag'
 import { StatusDot } from './StatusDot'
 import { displayName, distroLogo } from '../utils/derive'
 import { useAppearance } from '../hooks/useAppearance'
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion'
+import { useEscapeHandler } from '../utils/modalStack'
 import type { Node } from '../types'
+
+echarts.use([GeoComponent, TooltipComponent, EffectScatterChart, ScatterChart, CanvasRenderer])
 
 const MAP_W = 900
 const MAP_H = 520
@@ -15,8 +23,8 @@ const GEO_URL = `${import.meta.env.BASE_URL}world.geo.json`
 interface Accent { h: number; s: number; isLight: boolean }
 
 /** 读取当前强调色 HSL(--primary)与背景明暗(--background 亮度) */
-function readAccent(): Accent {
-  if (typeof document === 'undefined') return { h: 189, s: 90, isLight: false }
+function readAccent(isLightFallback: boolean): Accent {
+  if (typeof document === 'undefined') return { h: 189, s: 90, isLight: isLightFallback }
   const cs = getComputedStyle(document.documentElement)
   const parts = cs.getPropertyValue('--primary').trim().split(/\s+/)
   const h = parseFloat(parts[0])
@@ -25,7 +33,7 @@ function readAccent(): Accent {
   return {
     h: Number.isFinite(h) ? h : 189,
     s: Number.isFinite(s) ? s : 90,
-    isLight: Number.isFinite(bgL) ? bgL > 50 : false,
+    isLight: Number.isFinite(bgL) ? bgL > 50 : isLightFallback,
   }
 }
 
@@ -84,7 +92,10 @@ function tinyMeta(geometry: any): { center: [number, number]; size: number } | n
 function ensureMap() {
   if (!mapPromise) {
     mapPromise = fetch(GEO_URL)
-      .then(r => r.json())
+      .then(r => {
+        if (!r.ok) throw new Error(`地图数据加载失败 (${r.status})`)
+        return r.json()
+      })
       .then(geo => {
         for (const f of geo.features ?? []) {
           const a2 = f.properties?.name
@@ -104,18 +115,25 @@ function ensureMap() {
   return mapPromise
 }
 
-export function WorldMap({ nodes, onOpen }: Props) {
+function WorldMapInner({ nodes, onOpen }: Props) {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<Error | null>(null)
+  const [retrySeq, setRetrySeq] = useState(0)
   const [pickedA2, setPickedA2] = useState<string | null>(null)
   const [renderA2, setRenderA2] = useState<string | null>(null)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
-  const { accent: accentCode, preset, mode } = useAppearance()
-  const accent = useMemo<Accent>(() => readAccent(), [accentCode, preset, mode])
+  const { accent: accentCode, preset, resolvedMode } = useAppearance()
+  const reduced = usePrefersReducedMotion()
+  const [accent, setAccent] = useState<Accent>(() => readAccent(resolvedMode === 'light'))
+
+  useLayoutEffect(() => {
+    setAccent(readAccent(resolvedMode === 'light'))
+  }, [accentCode, preset, resolvedMode])
 
   useEffect(() => {
     let cancelled = false
+    setError(null)
     ensureMap()
       .then(() => {
         if (!cancelled) setReady(true)
@@ -126,7 +144,7 @@ export function WorldMap({ nodes, onOpen }: Props) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [retrySeq])
 
   useEffect(() => {
     if (pickedA2) {
@@ -136,6 +154,9 @@ export function WorldMap({ nodes, onOpen }: Props) {
       return () => clearTimeout(t)
     }
   }, [pickedA2, renderA2])
+
+  // Escape 关闭国家节点浮层(参与全局 LIFO 栈,避免遮盖上方弹层)
+  useEscapeHandler(() => setPickedA2(null), Boolean(pickedA2))
 
   const { byCountry, total } = useMemo(() => {
     const map = new Map<string, CountryEntry>()
@@ -179,29 +200,49 @@ export function WorldMap({ nodes, onOpen }: Props) {
     }
   }, [pickedA2, byCountry])
 
-  const option = useMemo(() => buildOption(byCountry, accent), [dataSig, ready, accent.h, accent.s, accent.isLight])
+  const option = useMemo(
+    () => buildOption(byCountry, accent, reduced),
+    [dataSig, ready, accent.h, accent.s, accent.isLight, reduced],
+  )
 
   useEffect(() => {
     if (!ready || !wrapRef.current) return
     if (!chartRef.current) {
-      chartRef.current = echarts.init(wrapRef.current)
-      chartRef.current.on('click', (p: any) => {
+      const chart = echarts.init(wrapRef.current)
+      chartRef.current = chart
+      chart.on('click', (p: any) => {
         const cur = liveRef.current
         const a2 = p?.data?.a2 || p?.name
         const e = a2 ? cur.byCountry.get(a2) : null
-        if (!e) return
+        if (!e) {
+          setPickedA2(null)
+          return
+        }
         if (e.nodes.length === 1) cur.onOpen?.(e.nodes[0].uuid)
         else setPickedA2(a2)
+      })
+      chart.getZr().on('click', (ev: any) => {
+        if (!ev.target) setPickedA2(null)
       })
     }
     chartRef.current.setOption(option, true)
   }, [ready, option])
 
   useEffect(() => {
-    if (!ready || !chartRef.current) return
-    const ro = new ResizeObserver(() => chartRef.current?.resize())
-    if (wrapRef.current) ro.observe(wrapRef.current)
-    return () => ro.disconnect()
+    if (!ready || !chartRef.current || !wrapRef.current) return
+    let rafId = 0
+    const ro = new ResizeObserver(() => {
+      if (rafId) return
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        chartRef.current?.resize()
+      })
+    })
+    ro.observe(wrapRef.current)
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId)
+      ro.disconnect()
+    }
   }, [ready])
 
   useEffect(() => {
@@ -214,12 +255,12 @@ export function WorldMap({ nodes, onOpen }: Props) {
   const renderEntry = renderA2 ? byCountry.get(renderA2) ?? null : null
 
   return (
-    <Card className="p-3 sm:p-4">
+    <Card className="p-3 sm:p-4 card-glass">
       <div className="flex items-center gap-3 mb-3 px-1 flex-wrap">
         <div className="text-sm font-semibold">地理分布</div>
         <div className="flex items-center gap-3 text-xs font-mono ml-auto">
           <span className="text-muted-foreground">{summary.countries} 地区</span>
-          <span className="inline-flex items-center gap-1 text-emerald-500">
+          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />{summary.online} 在线
           </span>
           {summary.offline > 0 && (
@@ -231,7 +272,7 @@ export function WorldMap({ nodes, onOpen }: Props) {
       </div>
 
       <div
-        className="relative w-full overflow-hidden rounded-xl border border-border/60"
+        className="relative w-full min-h-[260px] sm:min-h-[340px] overflow-hidden rounded-xl border border-border/60"
         style={{
           aspectRatio: `${MAP_W} / ${MAP_H}`,
           background: accent.isLight
@@ -242,10 +283,19 @@ export function WorldMap({ nodes, onOpen }: Props) {
         <div ref={wrapRef} className="absolute inset-0" />
 
         {error && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center text-sm text-foreground">
-            <AlertTriangle className="h-5 w-5 text-amber-400" />
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 px-4 text-center text-sm text-foreground bg-background/70 backdrop-blur-sm">
+            <AlertTriangle className="h-5 w-5 text-amber-500" />
             <div>地图加载失败</div>
-            <div className="text-xs text-muted-foreground break-all">{error.message}</div>
+            <div className="text-xs text-muted-foreground break-all max-w-sm">{error.message}</div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-1 gap-1.5"
+              onClick={() => setRetrySeq(n => n + 1)}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重试加载
+            </Button>
           </div>
         )}
 
@@ -276,7 +326,9 @@ export function WorldMap({ nodes, onOpen }: Props) {
   )
 }
 
-function buildOption(byCountry: Map<string, CountryEntry>, accent: Accent) {
+export const WorldMap = memo(WorldMapInner)
+
+function buildOption(byCountry: Map<string, CountryEntry>, accent: Accent, reduced: boolean) {
   const entries = [...byCountry.entries()].filter(([a2]) => knownA2.has(a2))
   const { h, s, isLight } = accent
 
@@ -289,13 +341,11 @@ function buildOption(byCountry: Map<string, CountryEntry>, accent: Accent) {
   const accentColor = isLight ? `hsl(${h} ${s}% 38%)` : `hsl(${h} ${s}% 56%)`
   const accentGlow = isLight ? `hsl(${h} ${s}% 42% / 0.5)` : `hsl(${h} ${s}% 60% / 0.55)`
 
-  // 有节点的国家在底图上高亮,营造层次
   const regions = entries.map(([a2]) => ({
     name: a2,
     itemStyle: { areaColor: activeLand },
   }))
 
-  // 每个国家一个脉冲光点(质心),大小随节点数,全在线=强调色,有离线=琥珀
   const points = entries
     .map(([a2, e]) => {
       const c = countryCenter.get(a2)
@@ -311,7 +361,7 @@ function buildOption(byCountry: Map<string, CountryEntry>, accent: Accent) {
         symbolSize: 7 + Math.min(22, Math.sqrt(v) * 5),
         itemStyle: {
           color: allOnline ? accentColor : '#f59e0b',
-          shadowBlur: 12,
+          shadowBlur: reduced ? 0 : 12,
           shadowColor: allOnline ? accentGlow : 'rgba(245,158,11,0.5)',
         },
       }
@@ -322,6 +372,7 @@ function buildOption(byCountry: Map<string, CountryEntry>, accent: Accent) {
   const tipText = isLight ? '#1f2937' : '#e5e7eb'
 
   return {
+    animation: !reduced,
     backgroundColor: 'transparent',
     geo: {
       map: 'world',
@@ -361,17 +412,27 @@ function buildOption(byCountry: Map<string, CountryEntry>, accent: Accent) {
       },
     },
     series: [
-      {
-        type: 'effectScatter' as const,
-        coordinateSystem: 'geo' as const,
-        geoIndex: 0,
-        zlevel: 2,
-        symbol: 'circle' as const,
-        showEffectOn: 'render' as const,
-        rippleEffect: { brushType: 'stroke' as const, scale: 3.2, period: 4 },
-        emphasis: { scale: 1.4 },
-        data: points,
-      },
+      reduced
+        ? {
+            type: 'scatter' as const,
+            coordinateSystem: 'geo' as const,
+            geoIndex: 0,
+            zlevel: 2,
+            symbol: 'circle' as const,
+            emphasis: { scale: 1.3 },
+            data: points,
+          }
+        : {
+            type: 'effectScatter' as const,
+            coordinateSystem: 'geo' as const,
+            geoIndex: 0,
+            zlevel: 2,
+            symbol: 'circle' as const,
+            showEffectOn: 'render' as const,
+            rippleEffect: { brushType: 'stroke' as const, scale: 3.2, period: 4 },
+            emphasis: { scale: 1.4 },
+            data: points,
+          },
     ],
   }
 }
@@ -392,8 +453,10 @@ function NodePopover({
   const cname = cnameMap.get(a2) || a2
   return (
     <div
+      role="dialog"
+      aria-label={`${cname} 节点列表`}
       data-state={open ? 'open' : 'closed'}
-      className="absolute right-3 top-3 z-20 w-64 max-w-[calc(100%-1.5rem)] max-h-[calc(100%-1.5rem)] flex flex-col rounded-lg border border-border bg-popover text-popover-foreground shadow-xl overflow-hidden origin-top-right duration-150 fill-mode-forwards data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
+      className="absolute inset-x-2 bottom-2 sm:inset-auto sm:right-3 sm:top-3 z-20 sm:w-64 max-h-[calc(100%-1rem)] sm:max-h-[calc(100%-1.5rem)] flex flex-col rounded-lg border border-border bg-popover text-popover-foreground shadow-xl overflow-hidden origin-bottom sm:origin-top-right duration-150 fill-mode-forwards data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
       onClick={e => e.stopPropagation()}
       onMouseDown={e => e.stopPropagation()}
     >
@@ -403,14 +466,15 @@ function NodePopover({
           <div className="flex-1 min-w-0">
             <div className="text-sm font-semibold truncate leading-tight">{cname}</div>
             <div className="text-[11px] text-muted-foreground font-mono mt-0.5">
-              <span className="text-emerald-500">{entry.online} 在线</span>
+              <span className="text-emerald-600 dark:text-emerald-400">{entry.online} 在线</span>
               {entry.offline > 0 && <span className="ml-2">{entry.offline} 离线</span>}
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="关闭"
-            className="-mr-1 h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-accent-foreground hover:bg-accent shrink-0"
+            className="-mr-1 h-7 w-7 inline-flex items-center justify-center rounded text-muted-foreground hover:text-accent-foreground hover:bg-accent shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -421,8 +485,9 @@ function NodePopover({
             return (
               <button
                 key={n.uuid}
+                type="button"
                 onClick={() => onPick(n.uuid)}
-                className="group w-full flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground text-left transition-colors"
+                className="group w-full flex items-center gap-2 px-3 py-2 sm:py-1.5 text-xs hover:bg-accent hover:text-accent-foreground text-left transition-colors focus-visible:outline-none focus-visible:bg-accent focus-visible:text-accent-foreground"
               >
                 <StatusDot online={n.online} className="w-1.5 h-1.5 ring-1" />
                 {logo && (

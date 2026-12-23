@@ -1,4 +1,4 @@
-import { RpcClient } from './client'
+import { RpcClient, type RpcState } from './client'
 
 export interface BackendToken {
   name: string
@@ -7,18 +7,47 @@ export interface BackendToken {
 }
 
 export interface PoolEntry {
+  id: string
   name: string
+  backendUrl: string
   client: RpcClient
 }
+
+export type PoolConnectionState = 'connected' | 'degraded' | 'reconnecting' | 'connecting'
 
 export class BackendPool {
   entries: PoolEntry[]
 
   constructor(tokens: BackendToken[]) {
-    this.entries = tokens.map(t => ({
+    this.entries = tokens.map((t, i) => ({
+      id: `${i}:${t.name}`,
       name: t.name,
+      backendUrl: t.backend_url,
       client: new RpcClient(t.backend_url, t.token, t.name),
     }))
+  }
+
+  getConnectionState(): PoolConnectionState {
+    if (!this.entries.length) return 'connecting'
+    let open = 0
+    let reconnecting = 0
+    for (const e of this.entries) {
+      const s: RpcState = e.client.state
+      if (s === 'open') open++
+      else if (s === 'reconnecting' || s === 'closed') reconnecting++
+    }
+    if (open === this.entries.length) return 'connected'
+    if (open > 0) return 'degraded'
+    if (reconnecting > 0) return 'reconnecting'
+    return 'connecting'
+  }
+
+  subscribeState(cb: (state: PoolConnectionState) => void): () => void {
+    const notify = () => cb(this.getConnectionState())
+    const unsubs = this.entries.map(e => e.client.onStateChange(notify))
+    return () => {
+      for (const u of unsubs) u()
+    }
   }
 
   async fanout<T, A extends unknown[]>(

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Search as SearchIcon, X, GitCompareArrows, DollarSign, Palette, MoreHorizontal } from 'lucide-react'
 import { Search } from './Search'
 import { ViewToggle } from './ViewToggle'
@@ -27,9 +27,9 @@ interface Props {
   searchFocusRef?: React.MutableRefObject<(() => void) | null>
 }
 
-export function Navbar({
+export const Navbar = memo(function Navbar({
   siteName, logo, query, onQuery, view, onView, sort, onSort,
-  density, onDensityChange, compareMode, onCompareModeChange, onBilling, onTheme, searchFocusRef
+  density, onDensityChange, compareMode, onCompareModeChange, onBilling, onTheme, searchFocusRef,
 }: Props) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
@@ -42,7 +42,7 @@ export function Navbar({
   useEffect(() => {
     if (!searchFocusRef) return
     searchFocusRef.current = () => {
-      if (typeof window !== 'undefined' && window.matchMedia('(min-width: 640px)').matches) {
+      if (typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches) {
         desktopSearchRef.current?.focus()
         desktopSearchRef.current?.select()
       } else {
@@ -96,19 +96,21 @@ export function Navbar({
       ref={headerRef}
       className={`sticky top-0 z-30 transition-[background-color,backdrop-filter,border-color] duration-200 ${
         stuck
-          ? 'border-b border-border/40 backdrop-blur bg-background/70'
+          ? 'border-b border-border/40 backdrop-blur bg-background/75'
           : 'border-b border-transparent'
       }`}
     >
       <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-2 px-3 sm:px-6 py-2 sm:py-3">
         <a
           href="./"
-          className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0 group/brand"
+          className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink group/brand"
         >
           {logo && (
             <img
               src={logo}
               alt=""
+              width={28}
+              height={28}
               className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg shrink-0 ring-1 ring-border/50 group-hover/brand:ring-primary/50 transition-all"
             />
           )}
@@ -117,30 +119,32 @@ export function Navbar({
           </span>
         </a>
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-          <div className="hidden sm:block">
+          <div className="hidden lg:block">
             <Search ref={desktopSearchRef} value={query} onChange={onQuery} />
           </div>
           <Button
-            variant="outline"
+            variant={searchOpen || query ? 'secondary' : 'outline'}
             size="icon"
-            className="sm:hidden h-8 w-8"
+            className="lg:hidden h-8 w-8 sm:h-9 sm:w-9"
             onClick={() => setSearchOpen(o => !o)}
             aria-label={searchOpen ? '关闭搜索' : '搜索'}
+            aria-expanded={searchOpen}
           >
             {searchOpen ? <X className="h-4 w-4" /> : <SearchIcon className="h-4 w-4" />}
           </Button>
-          <div className="hidden sm:block">
+          <div className="hidden lg:block">
             <SortMenu value={sort} onChange={onSort} />
           </div>
           <ViewToggle value={view} onChange={onView} />
-          {/* 桌面端显示全部按钮 */}
-          <div className="hidden sm:contents">
+          {/* 宽屏桌面端 (>= 1024px) 展开全部按钮，避免 640-960px 平板挤出横向溢出 */}
+          <div className="hidden lg:contents">
             <DensityToggle value={density} onChange={onDensityChange} />
             <Button
               variant={compareMode ? 'default' : 'outline'}
               size="icon"
               onClick={onCompareModeChange}
               aria-label="对比模式"
+              aria-pressed={compareMode}
               title="对比模式"
             >
               <GitCompareArrows className="h-4 w-4" />
@@ -166,19 +170,21 @@ export function Navbar({
             <ThemeToggle />
             <KeyboardHint />
           </div>
-          {/* 手机端：更多按钮 */}
-          <div className="relative sm:hidden" ref={moreRef}>
+          {/* 移动端 & 平板端 (< 1024px)：收纳到“更多”菜单 */}
+          <div className="relative lg:hidden" ref={moreRef}>
             <Button
-              variant="outline"
+              variant={moreOpen ? 'secondary' : 'outline'}
               size="icon"
-              className="h-8 w-8"
+              className="h-8 w-8 sm:h-9 sm:w-9"
               onClick={() => setMoreOpen(o => !o)}
               aria-label="更多"
+              aria-expanded={moreOpen}
+              aria-haspopup="menu"
             >
               <MoreHorizontal className="h-4 w-4" />
             </Button>
             {moreOpen && (
-              <div className="absolute right-0 top-full mt-1 flex flex-nowrap items-center gap-1 p-1.5 rounded-xl border border-border bg-popover shadow-lg z-20 animate-fade-in w-max">
+              <div className="absolute right-0 top-full mt-1.5 flex flex-nowrap items-center gap-1 p-1.5 rounded-xl border border-border bg-popover shadow-lg z-20 animate-fade-in w-max">
                 <SortMenu value={sort} onChange={v => { onSort(v); setMoreOpen(false) }} align="left" />
                 <ThemeToggle />
                 <DensityToggle value={density} onChange={onDensityChange} />
@@ -187,6 +193,7 @@ export function Navbar({
                   size="icon"
                   onClick={() => { onCompareModeChange(); setMoreOpen(false) }}
                   aria-label="对比模式"
+                  aria-pressed={compareMode}
                   title="对比模式"
                 >
                   <GitCompareArrows className="h-4 w-4" />
@@ -217,11 +224,11 @@ export function Navbar({
 
       <div
         aria-hidden={!searchOpen}
-        className={`sm:hidden overflow-hidden transition-all duration-150 ease-out ${
+        className={`lg:hidden overflow-hidden transition-all duration-150 ease-out ${
           searchOpen ? 'max-h-20 opacity-100' : 'max-h-0 opacity-0 pointer-events-none'
         }`}
       >
-        <div className="px-3 pt-1 pb-2">
+        <div className="px-3 sm:px-6 pt-1 pb-2">
           <Search
             ref={mobileSearchRef}
             value={query}
@@ -233,4 +240,4 @@ export function Navbar({
       </div>
     </header>
   )
-}
+})

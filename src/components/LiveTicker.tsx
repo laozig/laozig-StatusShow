@@ -1,48 +1,22 @@
-import { useMemo } from 'react'
-import { deriveUsage } from '../utils/derive'
+import { memo } from 'react'
 import { bytes } from '../utils/format'
-import { remainingDays } from '../utils/cost'
-import type { Node } from '../types'
+import type { FleetStats } from '../utils/fleet'
 
 interface Props {
-  nodes: Map<string, Node>
+  stats: FleetStats
 }
 
-export function LiveTicker({ nodes }: Props) {
-  const { total, parts } = useMemo(() => {
-    let online = 0, total = 0, netIn = 0, netOut = 0
-    let expiryWarning = 0, expired = 0
-    for (const n of nodes.values()) {
-      if (n.meta?.hidden) continue
-      total++
-      if (n.online) {
-        online++
-        const u = deriveUsage(n)
-        netIn += u.netIn || 0
-        netOut += u.netOut || 0
-      }
-      if (n.meta?.expireTime) {
-        const days = remainingDays(n.meta.expireTime)
-        if (days != null) {
-          if (days <= 0) expired++
-          else if (days <= 7) expiryWarning++
-        }
-      }
-    }
+export const LiveTicker = memo(function LiveTicker({ stats }: Props) {
+  if (stats.total === 0) return null
 
-    const parts = [
-      `🟢 ${online}/${total} 在线`,
-      `↓ ${bytes(netIn)}/s`,
-      `↑ ${bytes(netOut)}/s`,
-      `总计 ↑↓ ${bytes(netIn + netOut)}/s`,
-    ]
-    if (expiryWarning > 0 || expired > 0) {
-      parts.push(`⏰ ${expiryWarning + expired} 台即将到期`)
-    }
-    return { total, parts }
-  }, [nodes])
-
-  if (total === 0) return null
+  const parts = [
+    `🟢 ${stats.online}/${stats.total} 在线`,
+    `↓ ${bytes(stats.netIn)}/s`,
+    `↑ ${bytes(stats.netOut)}/s`,
+    `总计 ↑↓ ${bytes(stats.netIn + stats.netOut)}/s`,
+  ]
+  if (stats.expired > 0) parts.push(`⚠️ ${stats.expired} 台已过期`)
+  if (stats.expiryWarning > 0) parts.push(`⏰ ${stats.expiryWarning} 台即将到期`)
 
   const tickerText = parts.join('    ·    ')
   const track = (
@@ -56,7 +30,11 @@ export function LiveTicker({ nodes }: Props) {
   )
 
   return (
-    <div className="overflow-hidden border-b border-border/30 bg-background/30 backdrop-blur-sm">
+    <div
+      tabIndex={0}
+      aria-label="实时状态滚动条"
+      className="overflow-hidden border-b border-border/30 bg-background/30 backdrop-blur-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
       <div className="max-w-7xl mx-auto">
         <div className="relative py-1.5">
           <div
@@ -76,4 +54,4 @@ export function LiveTicker({ nodes }: Props) {
       </div>
     </div>
   )
-}
+})

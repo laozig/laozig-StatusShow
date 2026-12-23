@@ -1,15 +1,45 @@
 import { useEffect, useState } from 'react'
 import { parseGitRepo } from '../utils/git'
 
-// 语义化版本比较:latest 是否严格新于 current(避免本地领先时误报)
+const FETCH_TIMEOUT_MS = 6_000
+
+function parseSemver(raw: string) {
+  const cleaned = raw.trim().replace(/^v/i, '').split('+')[0]
+  const dashIdx = cleaned.indexOf('-')
+  const coreStr = dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned
+  const preStr = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : ''
+  const core = coreStr.split('.').map(n => Number(n) || 0)
+  const pre = preStr ? preStr.split('.') : []
+  return { core, pre }
+}
+
+// SemVer 2.0 比较:latest 是否严格新于 current(正确处理 prerelease，如 1.8.0 > 1.8.0-beta.1)
 function isNewer(latest: string, current: string): boolean {
-  const parse = (s: string) => s.replace(/^v/i, '').split(/[-+]/)[0].split('.').map(n => Number(n) || 0)
-  const a = parse(latest)
-  const b = parse(current)
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const x = a[i] || 0
-    const y = b[i] || 0
+  const a = parseSemver(latest)
+  const b = parseSemver(current)
+  const len = Math.max(a.core.length, b.core.length)
+  for (let i = 0; i < len; i++) {
+    const x = a.core[i] || 0
+    const y = b.core[i] || 0
     if (x !== y) return x > y
+  }
+  if (!a.pre.length && b.pre.length) return true
+  if (a.pre.length && !b.pre.length) return false
+  if (!a.pre.length && !b.pre.length) return false
+
+  const pLen = Math.max(a.pre.length, b.pre.length)
+  for (let i = 0; i < pLen; i++) {
+    const x = a.pre[i]
+    const y = b.pre[i]
+    if (x === undefined) return false
+    if (y === undefined) return true
+    if (x === y) continue
+    const xn = /^\d+$/.test(x) ? Number(x) : null
+    const yn = /^\d+$/.test(y) ? Number(y) : null
+    if (xn != null && yn != null) return xn > yn
+    if (xn != null) return false
+    if (yn != null) return true
+    return x > y
   }
   return false
 }
@@ -17,13 +47,17 @@ function isNewer(latest: string, current: string): boolean {
 const trimSlash = (s: string) => s.replace(/\/+$/, '')
 
 async function pickVersion(url: string, field: 'version'): Promise<string | null> {
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS)
   try {
-    const r = await fetch(url, { cache: 'no-cache' })
+    const r = await fetch(url, { cache: 'no-cache', signal: ac.signal })
     if (!r.ok) return null
     const j = await r.json()
     return j?.[field] ? String(j[field]) : null
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 

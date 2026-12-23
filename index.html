@@ -14,33 +14,36 @@
     <meta name="twitter:title" content="laozig 探针 · 服务器状态监控" />
     <meta name="twitter:description" content="实时节点状态、世界地图、费用统计的公开探针面板" />
     <meta name="twitter:image" content="./logo.png" />
-    <meta name="theme-color" content="#0a0e1a" />
+    <meta name="theme-color" content="#0d1617" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="laozig" />
     <link rel="icon" type="image/png" href="./logo.png" />
     <link rel="apple-touch-icon" href="./logo.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="preconnect" href="https://flagcdn.com" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Cinzel+Decorative:wght@700;900&family=Liu+Jian+Mao+Cao&family=Long+Cang&family=Ma+Shan+Zheng&family=MedievalSharp&family=Orbitron:wght@500;700&family=Pirata+One&family=Press+Start+2P&family=Share+Tech+Mono&family=Special+Elite&family=VT323&family=ZCOOL+XiaoWei&display=swap"
-      rel="stylesheet"
-    />
     <title>laozig</title>
     <script>
-      // 防闪烁:首屏前应用用户已选的 明暗/强调色/预设主题(localStorage 覆盖项)
+      // 防闪烁:首屏前应用用户已选的 明暗/强调色/预设主题(与 useAppearance 保持一致)
       (function () {
         try {
           var root = document.documentElement
           var rawMode = localStorage.getItem('nodeget.theme')
           var mode = (rawMode === 'light' || rawMode === 'dark' || rawMode === 'system') ? rawMode : 'dark'
-          var dark = mode === 'dark' ||
-            (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          var preset = localStorage.getItem('nodeget.preset') || 'antique'
+          var darkOnly = preset === 'tech' || preset === 'future' || preset === 'medieval' || preset === 'wartorn'
+          var lightOnly = preset === 'pixel'
+          var dark = darkOnly
+            ? true
+            : lightOnly
+              ? false
+              : (mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches))
           root.classList.add(dark ? 'dark' : 'light')
-          var accent = localStorage.getItem('nodeget.accent') || 'violet'
+          var accent = localStorage.getItem('nodeget.accent') || 'cyan'
           root.setAttribute('data-accent', accent)
-          var preset = localStorage.getItem('nodeget.preset') || 'future'
           if (preset !== 'nebula') root.setAttribute('data-theme', preset)
         } catch (_) {
           document.documentElement.classList.add('dark')

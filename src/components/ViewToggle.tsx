@@ -13,6 +13,8 @@ export function ViewToggle({ value, onChange }: { value: View; onChange: (v: Vie
 
   return (
     <div
+      role="group"
+      aria-label="视图切换"
       className="relative inline-grid bg-muted p-1 rounded-md"
       style={{ gridTemplateColumns: `repeat(${ITEMS.length}, 1fr)` }}
     >
@@ -25,7 +27,7 @@ export function ViewToggle({ value, onChange }: { value: View; onChange: (v: Vie
         }}
       />
       {ITEMS.map(({ value: v, label, icon: Icon }) => (
-        <Btn key={v} active={value === v} onClick={() => onChange(v)}>
+        <Btn key={v} label={label} active={value === v} onClick={() => onChange(v)}>
           <Icon className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">{label}</span>
         </Btn>
@@ -35,10 +37,12 @@ export function ViewToggle({ value, onChange }: { value: View; onChange: (v: Vie
 }
 
 function Btn({
+  label,
   active,
   onClick,
   children,
 }: {
+  label: string
   active: boolean
   onClick: () => void
   children: ReactNode
@@ -48,7 +52,9 @@ function Btn({
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className={`relative z-10 inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 text-sm font-medium rounded-sm transition-colors ${
+      aria-label={label}
+      title={label}
+      className={`relative z-10 inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 text-sm font-medium rounded-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
         active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
       }`}
     >
