@@ -25,6 +25,11 @@ export default defineConfig({
               test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
               priority: 20,
             },
+            {
+              name: 'echarts-vendor',
+              test: /[\\/]node_modules[\\/](?:echarts|zrender)[\\/]/,
+              priority: 15,
+            },
           ],
         },
       },

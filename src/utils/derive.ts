@@ -56,7 +56,7 @@ export function osLabel(node: Node) {
   return [s.system_name, s.system_os_version || s.system_version].filter(Boolean).join(' ')
 }
 
-const LOGO_BASE = `${import.meta.env.BASE_URL}linux-logo-icon/`
+const LOGO_BASE = `${import.meta.env?.BASE_URL ?? './'}linux-logo-icon/`
 
 const DISTROS: { file: string; match: (string | RegExp)[] }[] = [
   { file: 'archlinux.svg', match: ['archlinux', 'arch linux', /\barch\b/] },

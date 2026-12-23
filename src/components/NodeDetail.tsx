@@ -1,16 +1,5 @@
 import { memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Check, Copy } from 'lucide-react'
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ReferenceDot,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { Card } from './ui/card'
@@ -717,15 +706,36 @@ const LatencyBlock = memo(function LatencyBlock({
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
   const [hoveredSeries, setHoveredSeries] = useState<string | null>(null)
   const [nearSeries, setNearSeries] = useState<string | null>(null)
+  const [hoverPos, setHoverPos] = useState<{ t: number; x: number; y: number } | null>(null)
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 640, h: 288 })
   const chartBoxRef = useRef<HTMLDivElement>(null)
   const empty = data.length === 0
   const hiddenBlock = Boolean(hideWhenEmpty && empty && !loading)
+
+  // 监听图容器尺寸,用于 1:1 像素级 SVG 绘制(零文字拉伸,替代 Recharts ResponsiveContainer)
+  useEffect(() => {
+    const el = chartBoxRef.current
+    if (!el || hiddenBlock) return
+    const sync = () => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      if (w > 0 && h > 0) {
+        setBoxSize(prev => (prev.w === w && prev.h === h ? prev : { w, h }))
+      }
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(sync)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hiddenBlock])
 
   // 切换节点时重置来源隐藏/悬停状态
   useEffect(() => {
     setHidden(new Set())
     setHoveredSeries(null)
     setNearSeries(null)
+    setHoverPos(null)
   }, [uuid])
 
   // 若悬停的是已隐藏来源,不参与 Y 轴聚焦,避免把 Y 轴压缩到空域 20ms
@@ -818,18 +828,80 @@ const LatencyBlock = memo(function LatencyBlock({
     return out
   }, [showLossLines, visibleSeries, data, lossPoints])
 
-  // 图区 hover: 用封顶后的视觉延迟值找最近来源高亮(并校验时间容差)
-  const handleChartMove = useCallback(
-    (state: any) => {
-      if (!state || state.activeLabel == null) return
-      const t = state.activeLabel as number
-      let my: number | null = typeof state.yValue === 'number' ? state.yValue : null
-      if (my == null && typeof state.chartY === 'number' && chartBoxRef.current) {
-        const h = chartBoxRef.current.clientHeight
-        const plotH = h - 10 - 30
-        if (plotH > 0) my = yd.cap * (1 - (state.chartY - 10) / plotH)
+  // 坐标系参数(与原 Recharts 边距保持一致)
+  const PAD_L = 46
+  const PAD_R = 12
+  const PAD_T = 10
+  const PAD_B = 26
+  const plotW = Math.max(1, boxSize.w - PAD_L - PAD_R)
+  const plotH = Math.max(1, boxSize.h - PAD_T - PAD_B)
+  const tMin = data.length ? data[0].t : 0
+  const tMax = data.length > 1 ? Math.max(data[data.length - 1].t, tMin + 1) : tMin + 1
+  const tSpan = tMax - tMin
+  const xOf = useCallback((t: number) => PAD_L + ((t - tMin) / tSpan) * plotW, [tMin, tSpan, plotW])
+  const yOf = useCallback((v: number) => PAD_T + (1 - Math.max(0, Math.min(v, yd.cap)) / yd.cap) * plotH, [yd.cap, plotH])
+
+  // 预计算每个可见来源的 SVG 折线与面积路径
+  const seriesPaths = useMemo(() => {
+    const m = new Map<string, { line: string; area: string }>()
+    const baseY = PAD_T + plotH
+    for (const s of visibleSeries) {
+      const pts: { x: number; y: number }[] = []
+      for (const pt of displayData) {
+        const v = pt[s.name]
+        if (typeof v === 'number') {
+          pts.push({ x: xOf(pt.t), y: yOf(v) })
+        }
       }
-      if (my == null) return
+      if (!pts.length) continue
+      let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`
+      if (pts.length === 2) {
+        d += `L${pts[1].x.toFixed(1)},${pts[1].y.toFixed(1)}`
+      } else if (pts.length > 2) {
+        // Monotone-X 平滑三次贝塞尔曲线(与 Recharts type="monotoneX" 视觉一致)
+        for (let i = 0; i < pts.length - 1; i++) {
+          const p0 = pts[i]
+          const p1 = pts[i + 1]
+          const midX = (p0.x + p1.x) / 2
+          d += `C${midX.toFixed(1)},${p0.y.toFixed(1)} ${midX.toFixed(1)},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`
+        }
+      }
+      const area = `${d}L${pts[pts.length - 1].x.toFixed(1)},${baseY.toFixed(1)}L${pts[0].x.toFixed(1)},${baseY.toFixed(1)}Z`
+      m.set(s.name, { line: d, area })
+    }
+    return m
+  }, [visibleSeries, displayData, xOf, yOf, plotH])
+
+  // X/Y 轴刻度
+  const yTicks = useMemo(() => {
+    const step = yd.cap / 4
+    return [0, 1, 2, 3, 4].map(i => Math.round(step * i))
+  }, [yd.cap])
+
+  const xTicks = useMemo(() => {
+    if (data.length < 2) return data.length === 1 ? [data[0].t] : []
+    const count = Math.max(2, Math.min(6, Math.floor(plotW / 84) + 1))
+    const out: number[] = []
+    for (let i = 0; i < count; i++) {
+      out.push(tMin + (tSpan * i) / (count - 1))
+    }
+    return out
+  }, [data.length, plotW, tMin, tSpan])
+
+  // 图区 hover: 根据指针位置计算对应时刻与最近来源
+  const pickAtClient = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = chartBoxRef.current
+      if (!el || data.length === 0) return
+      const rect = el.getBoundingClientRect()
+      const rx = clientX - rect.left
+      const ry = clientY - rect.top
+      const pw = rect.width - PAD_L - PAD_R
+      const ph = rect.height - PAD_T - PAD_B
+      if (pw <= 0 || ph <= 0) return
+      const frac = Math.max(0, Math.min(1, (rx - PAD_L) / pw))
+      const t = tMin + frac * tSpan
+      const my = yd.cap * (1 - (ry - PAD_T) / ph)
       let best: string | null = null
       let bestD = Infinity
       for (const s of visibleSeries) {
@@ -843,45 +915,32 @@ const LatencyBlock = memo(function LatencyBlock({
         }
       }
       setNearSeries(prev => (prev === best ? prev : best))
+      setHoverPos({ t, x: PAD_L + frac * pw, y: Math.max(PAD_T, Math.min(PAD_T + ph, ry)) })
     },
-    [visibleSeries, seriesSamples, yd.cap, tolerance],
+    [data.length, tMin, tSpan, yd.cap, visibleSeries, seriesSamples, tolerance],
   )
 
+  const handleSvgMouseMove = useCallback(
+    (e: React.MouseEvent<SVGSVGElement>) => {
+      pickAtClient(e.clientX, e.clientY)
+    },
+    [pickAtClient],
+  )
+
+  const handleSvgMouseLeave = useCallback(() => {
+    setNearSeries(null)
+    setHoverPos(null)
+  }, [])
+
   // 触屏: 容器上绑原生 touch(仅水平滑动时 preventDefault,避免劫持移动端纵向滚动)
-  const touchRef = useRef({ data, cap: yd.cap, visibleSeries, seriesSamples, tolerance })
-  touchRef.current = { data, cap: yd.cap, visibleSeries, seriesSamples, tolerance }
+  const pickRef = useRef(pickAtClient)
+  pickRef.current = pickAtClient
   useEffect(() => {
     const el = chartBoxRef.current
-    if (!el || hiddenBlock) return
+    if (!el || hiddenBlock || empty) return
     let startX = 0
     let startY = 0
     let lockedAxis: 'x' | 'y' | null = null
-
-    const pickNearest = (touch: Touch) => {
-      const { data, cap, visibleSeries, seriesSamples, tolerance } = touchRef.current
-      if (data.length === 0) return
-      const rect = el.getBoundingClientRect()
-      const plotLeft = 46
-      const plotW = rect.width - plotLeft - 12
-      const plotH = rect.height - 40
-      if (plotW <= 0 || plotH <= 0) return
-      const frac = Math.max(0, Math.min(1, (touch.clientX - rect.left - plotLeft) / plotW))
-      const t = data[0].t + frac * (data[data.length - 1].t - data[0].t)
-      const my = cap * (1 - (touch.clientY - rect.top - 10) / plotH)
-      let best: string | null = null
-      let bestD = Infinity
-      for (const s of visibleSeries) {
-        const near = nearestSample(seriesSamples.get(s.name), t)
-        if (!near || Math.abs(near.t - t) > tolerance) continue
-        const visVal = Math.min(near.v, cap)
-        const d = Math.abs(visVal - my)
-        if (d < bestD) {
-          bestD = d
-          best = s.name
-        }
-      }
-      setNearSeries(prev => (prev === best ? prev : best))
-    }
 
     const onTouchStart = (e: TouchEvent) => {
       const touch = e.touches[0]
@@ -889,7 +948,7 @@ const LatencyBlock = memo(function LatencyBlock({
       startX = touch.clientX
       startY = touch.clientY
       lockedAxis = null
-      pickNearest(touch)
+      pickRef.current(touch.clientX, touch.clientY)
     }
 
     const onTouchMove = (e: TouchEvent) => {
@@ -902,12 +961,13 @@ const LatencyBlock = memo(function LatencyBlock({
       }
       if (lockedAxis === 'y') return
       if (lockedAxis === 'x') e.preventDefault()
-      pickNearest(touch)
+      pickRef.current(touch.clientX, touch.clientY)
     }
 
     const onTouchEnd = () => {
       lockedAxis = null
       setNearSeries(null)
+      setHoverPos(null)
     }
 
     el.addEventListener('touchstart', onTouchStart, { passive: true })
@@ -1026,77 +1086,126 @@ const LatencyBlock = memo(function LatencyBlock({
           </div>
         )}
         {!empty && (
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart
-              data={displayData}
-              margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
-              onMouseMove={handleChartMove}
-              onMouseLeave={() => setNearSeries(null)}
-            >
-              <defs>
-                {visibleSeries.map(s => {
-                  const isFocused = !activeHover || s.name === activeHover
-                  const gid = seriesGradId.get(s.name) ?? `lat-${uid}`
-                  return (
-                    <linearGradient key={s.name} id={gid} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={s.color} stopOpacity={single && isFocused ? 0.28 : 0.14} />
-                      <stop offset="60%" stopColor={s.color} stopOpacity={single && isFocused ? 0.08 : 0.04} />
-                      <stop offset="100%" stopColor={s.color} stopOpacity={0} />
-                    </linearGradient>
-                  )
-                })}
-              </defs>
-              <CartesianGrid
-                strokeDasharray="2 6"
-                stroke="hsl(var(--muted-foreground))"
-                strokeOpacity={0.12}
-                vertical={false}
-              />
-              <XAxis
-                dataKey="t"
-                type="number"
-                domain={['dataMin', 'dataMax']}
-                scale="time"
-                tickFormatter={t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }}
-                tickLine={false}
-                axisLine={false}
-                minTickGap={56}
-                tickMargin={8}
-              />
-              <YAxis
-                tickFormatter={v => `${v}ms`}
-                tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }}
-                tickLine={false}
-                axisLine={false}
-                width={46}
-                tickCount={5}
-                domain={yd.domain}
-                allowDataOverflow
-              />
-              <Tooltip
-                content={
-                  <LatencyTooltip
-                    samples={seriesSamples}
-                    series={visibleSeries}
-                    tolerance={tolerance}
-                    hovered={active}
-                    isLight={isLight}
+          <svg
+            width={boxSize.w}
+            height={boxSize.h}
+            viewBox={`0 0 ${boxSize.w} ${boxSize.h}`}
+            className="block h-full w-full select-none overflow-visible"
+            onMouseMove={handleSvgMouseMove}
+            onMouseLeave={handleSvgMouseLeave}
+            role="img"
+            aria-label={`${title} 延迟趋势图`}
+          >
+            <defs>
+              {visibleSeries.map(s => {
+                const isFocused = !activeHover || s.name === activeHover
+                const gid = seriesGradId.get(s.name) ?? `lat-${uid}`
+                return (
+                  <linearGradient key={s.name} id={gid} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={s.color} stopOpacity={single && isFocused ? 0.28 : 0.14} />
+                    <stop offset="60%" stopColor={s.color} stopOpacity={single && isFocused ? 0.08 : 0.04} />
+                    <stop offset="100%" stopColor={s.color} stopOpacity={0} />
+                  </linearGradient>
+                )
+              })}
+              <clipPath id={`clip-${uid}`}>
+                <rect x={PAD_L} y={PAD_T} width={plotW} height={plotH} />
+              </clipPath>
+            </defs>
+
+            {/* 水平网格线与 Y 轴刻度 */}
+            {yTicks.map(v => {
+              const y = yOf(v)
+              return (
+                <g key={v}>
+                  <line
+                    x1={PAD_L}
+                    x2={PAD_L + plotW}
+                    y1={y}
+                    y2={y}
+                    stroke="hsl(var(--muted-foreground))"
+                    strokeOpacity={0.12}
+                    strokeDasharray="2 6"
                   />
-                }
-                cursor={{ stroke: 'hsl(var(--primary))', strokeOpacity: 0.2, strokeWidth: 1, strokeDasharray: '4 4' }}
-                isAnimationActive={false}
-              />
+                  <text
+                    x={PAD_L - 6}
+                    y={y + 3}
+                    textAnchor="end"
+                    fontSize={10}
+                    fill="hsl(var(--muted-foreground))"
+                  >
+                    {v}ms
+                  </text>
+                </g>
+              )
+            })}
+
+            {/* X 轴时间刻度 */}
+            {xTicks.map((t, i) => {
+              const x = xOf(t)
+              const anchor = i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'
+              return (
+                <text
+                  key={`${t}-${i}`}
+                  x={x}
+                  y={PAD_T + plotH + 16}
+                  textAnchor={anchor}
+                  fontSize={10}
+                  fill="hsl(var(--muted-foreground))"
+                >
+                  {new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </text>
+              )
+            })}
+
+            <g clipPath={`url(#clip-${uid})`}>
+              {/* 均值参考线(单来源/聚焦时) */}
               {singleSeries && chartAvgForRef != null && avgForRef != null && (
-                <ReferenceLine
-                  y={chartAvgForRef}
-                  stroke={singleSeries.color}
-                  strokeDasharray="4 4"
-                  strokeOpacity={0.45}
-                  label={{ value: `均 ${avgForRef.toFixed(0)}ms`, fontSize: 10, fill: singleSeries.color, position: 'insideTopRight' }}
-                />
+                <g>
+                  <line
+                    x1={PAD_L}
+                    x2={PAD_L + plotW}
+                    y1={yOf(chartAvgForRef)}
+                    y2={yOf(chartAvgForRef)}
+                    stroke={singleSeries.color}
+                    strokeDasharray="4 4"
+                    strokeOpacity={0.45}
+                  />
+                  <text
+                    x={PAD_L + plotW - 4}
+                    y={Math.max(PAD_T + 11, yOf(chartAvgForRef) - 4)}
+                    textAnchor="end"
+                    fontSize={10}
+                    fill={singleSeries.color}
+                  >
+                    均 {avgForRef.toFixed(0)}ms
+                  </text>
+                </g>
               )}
+
+              {/* 丢包标记:顶部细红线 */}
+              {lossLineItems.map(item => {
+                const isActive = item.seriesName === active
+                const dimmed = !!active && !isActive
+                const lx = xOf(item.t)
+                return (
+                  <line
+                    key={item.key}
+                    x1={lx}
+                    x2={lx}
+                    y1={PAD_T}
+                    y2={PAD_T + plotH}
+                    stroke="#ef4444"
+                    strokeOpacity={dimmed ? 0.07 : isActive ? 0.75 : 0.5}
+                    strokeWidth={dimmed ? 0.6 : isActive ? 1.5 : 1.25}
+                  />
+                )
+              })}
+
+              {/* 延迟曲线与聚焦面积填充 */}
               {sortedVisibleSeries.map(s => {
+                const paths = seriesPaths.get(s.name)
+                if (!paths) return null
                 const isActive = s.name === active
                 const dimmed = !!active && !isActive
                 const many = visibleSeries.length > 4
@@ -1104,52 +1213,89 @@ const LatencyBlock = memo(function LatencyBlock({
                 const filled = single && s.name === activeHover
                 const gid = seriesGradId.get(s.name) ?? `lat-${uid}`
                 return (
-                  <Area
-                    key={s.name}
-                    type="monotoneX"
-                    dataKey={s.name}
-                    stroke={s.color}
-                    strokeOpacity={dimmed ? 0.1 : 1}
-                    strokeWidth={width}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    fill={filled ? `url(#${gid})` : 'none'}
-                    fillOpacity={filled ? 1 : 0}
-                    connectNulls
-                    isAnimationActive={false}
-                    activeDot={{ r: 4, fill: s.color, stroke: 'hsl(var(--background))', strokeWidth: 2 }}
-                    dot={false}
-                  />
+                  <g key={s.name}>
+                    {filled && <path d={paths.area} fill={`url(#${gid})`} />}
+                    <path
+                      d={paths.line}
+                      fill="none"
+                      stroke={s.color}
+                      strokeOpacity={dimmed ? 0.1 : 1}
+                      strokeWidth={width}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </g>
                 )
               })}
-              {/* 丢包标记:顶部细红线,可手动开关;跟随高亮线联动 */}
-              {lossLineItems.map(item => {
-                const isActive = item.seriesName === active
-                const dimmed = !!active && !isActive
-                return (
-                  <ReferenceLine
-                    key={item.key}
-                    x={item.t}
-                    stroke="#ef4444"
-                    strokeOpacity={dimmed ? 0.07 : isActive ? 0.75 : 0.5}
-                    strokeWidth={dimmed ? 0.6 : isActive ? 1.5 : 1.25}
+
+              {/* 悬停竖线与高亮点 */}
+              {hoverPos && (
+                <g>
+                  <line
+                    x1={hoverPos.x}
+                    x2={hoverPos.x}
+                    y1={PAD_T}
+                    y2={PAD_T + plotH}
+                    stroke="hsl(var(--primary))"
+                    strokeOpacity={0.25}
+                    strokeWidth={1}
+                    strokeDasharray="4 4"
                   />
-                )
-              })}
-              {/* 当前值高亮点(单来源)*/}
+                  {visibleSeries.map(s => {
+                    const near = nearestSample(seriesSamples.get(s.name), hoverPos.t)
+                    if (!near || Math.abs(near.t - hoverPos.t) > tolerance) return null
+                    const isActive = s.name === active
+                    const dimmed = !!active && !isActive
+                    return (
+                      <circle
+                        key={`dot-${s.name}`}
+                        cx={xOf(near.t)}
+                        cy={yOf(near.v)}
+                        r={isActive ? 4 : 3}
+                        fill={s.color}
+                        fillOpacity={dimmed ? 0.25 : 1}
+                        stroke="hsl(var(--background))"
+                        strokeWidth={1.5}
+                      />
+                    )
+                  })}
+                </g>
+              )}
+
+              {/* 当前值高亮点(单来源) */}
               {singleSeries && lastT != null && chartHeadline != null && (
-                <ReferenceDot
-                  x={lastT}
-                  y={chartHeadline}
+                <circle
+                  cx={xOf(lastT)}
+                  cy={yOf(chartHeadline)}
                   r={3.5}
                   fill={singleSeries.color}
                   stroke="hsl(var(--background))"
                   strokeWidth={2}
-                  isFront
                 />
               )}
-            </AreaChart>
-          </ResponsiveContainer>
+            </g>
+          </svg>
+        )}
+        {!empty && hoverPos && (
+          <div
+            className="pointer-events-none absolute z-20"
+            style={{
+              top: Math.max(8, Math.min(boxSize.h - 140, hoverPos.y - 24)),
+              ...(hoverPos.x > boxSize.w * 0.55
+                ? { right: Math.max(8, boxSize.w - hoverPos.x + 12) }
+                : { left: Math.max(8, hoverPos.x + 12) }),
+            }}
+          >
+            <LatencyTooltip
+              active
+              label={hoverPos.t}
+              samples={seriesSamples}
+              series={visibleSeries}
+              tolerance={tolerance}
+              hovered={active}
+              isLight={isLight}
+            />
+          </div>
         )}
         {!empty && active && (
           <div className="pointer-events-none absolute right-2 top-1.5 z-10 flex items-center gap-1.5 rounded-md border border-border/50 bg-popover/90 px-2 py-1 text-[11px] font-medium shadow-sm backdrop-blur max-w-[48%]">

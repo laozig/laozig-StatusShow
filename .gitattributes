@@ -1,0 +1,7 @@
+# 统一使用 LF 换行符，避免 Windows / WSL 混用产生 CRLF 抖动
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.webp binary
+*.ico binary
+*.zip binary
